@@ -52,10 +52,11 @@ jobs:
           MAX_VIDEO_DURATION: "1800"
           CHANNEL_SCAN_LIMIT: "200"
 
-          # Spooky Sinhala Male Voice Settings (Edge-TTS — 100% Free)
+          # Natural Deep Sinhala Male Voice (Edge-TTS — 100% Free, Non-Robotic)
           TTS_VOICE: "si-LK-SameeraNeural"
-          TTS_PITCH: "-10Hz"
-          TTS_RATE: "-5%"
+          TTS_PITCH: "-4Hz"
+          TTS_RATE: "-2%"
+          WORDS_PER_SECOND: "2.25"
           SPOOKY_AUDIO_FX: "true"
           ADD_DARK_AMBIENCE: "true"
 
@@ -81,7 +82,7 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
-        run: python bot.py
+        run: python -u bot.py
 
       - name: Commit updated done.txt
         run: |
