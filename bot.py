@@ -51,10 +51,32 @@ except ImportError:
     cffi_requests = None
     HAS_CFFI = False
 
+try:
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+    HAS_TELETHON = True
+except ImportError:
+    TelegramClient = None
+    StringSession = None
+    HAS_TELETHON = False
+
+try:
+    from google.oauth2.credentials import Credentials
+    from google.auth.transport.requests import Request as GoogleAuthRequest
+    from googleapiclient.discovery import build as google_build
+    from googleapiclient.http import MediaFileUpload
+    HAS_YOUTUBE_API = True
+except ImportError:
+    Credentials = None
+    GoogleAuthRequest = None
+    google_build = None
+    MediaFileUpload = None
+    HAS_YOUTUBE_API = False
+
 
 # ==================================================================
 # Configuration (ALL Secrets Loaded Strictly from Environment / GitHub Secrets)
-# Safe for Public GitHub Repositories — NEVER hardcode keys or cookies here!
+# Safe for Public GitHub Repositories — NEVER hardcode keys or tokens here!
 # ==================================================================
 
 # Target YouTube Channel (supports @handle URL, channel URL, or UC... Channel ID)
@@ -86,18 +108,19 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 RAPIDAPI_KEY = os.getenv("RAPIDAPI_KEY", "").strip()
 RAPIDAPI_HOST = os.getenv("RAPIDAPI_HOST", "youtube-v2.p.rapidapi.com").strip()
 
-# Buffer GraphQL API Settings (YouTube Publishing)
-BUFFER_GRAPHQL_URL = os.getenv("BUFFER_GRAPHQL_URL", "https://api.buffer.com").strip()
-BUFFER_API_KEY = os.getenv("BUFFER_API_KEY", "").strip()
-BUFFER_YOUTUBE_CHANNEL_ID = os.getenv("BUFFER_YOUTUBE_CHANNEL_ID", "").strip()  # Optional (auto-detected if empty)
-BUFFER_POST_MODE = os.getenv("BUFFER_POST_MODE", "shareNow").strip()            # shareNow | addToQueue
-YOUTUBE_CATEGORY_ID = os.getenv("YOUTUBE_CATEGORY_ID", "24").strip()            # 24=Entertainment, 1=Film & Animation
-YOUTUBE_PRIVACY = os.getenv("YOUTUBE_PRIVACY", "public").strip()                # public | unlisted | private
+# Telegram Settings (Supports up to 2 GB video uploads via Telethon MTProto)
+TELEGRAM_API_ID = int(os.getenv("TELEGRAM_API_ID", "0") or "0")
+TELEGRAM_API_HASH = os.getenv("TELEGRAM_API_HASH", "").strip()
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_SESSION_STRING = os.getenv("TELEGRAM_SESSION_STRING", "").strip()
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()  # Channel @username, chat ID, or "me"
 
-# GitHub Release Public Media Hosting (built-in free hosting for Buffer video URLs on GitHub Actions)
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
-GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY", "").strip()
-MEDIA_RELEASE_TAG = os.getenv("MEDIA_RELEASE_TAG", "buffer-media").strip()
+# YouTube Data API v3 Settings (Direct Long Video Upload)
+YT_CLIENT_ID = os.getenv("YT_CLIENT_ID", "").strip()
+YT_CLIENT_SECRET = os.getenv("YT_CLIENT_SECRET", "").strip()
+YT_REFRESH_TOKEN = os.getenv("YT_REFRESH_TOKEN", "").strip()
+YOUTUBE_CATEGORY_ID = os.getenv("YOUTUBE_CATEGORY_ID", "24").strip()   # 24=Entertainment, 1=Film & Animation
+YOUTUBE_PRIVACY = os.getenv("YOUTUBE_PRIVACY", "public").strip()       # public | unlisted | private
 
 # YouTube Cookies (Optional — store in GitHub Secret YT_COOKIES_B64 or YT_COOKIES)
 YT_COOKIES_B64 = os.getenv("YT_COOKIES_B64", "").strip()
@@ -367,11 +390,16 @@ def resolve_channel_id(channel_url):
 # Fetch POPULAR Long Videos Under 30 Minutes from YouTube Channel
 # ==================================================================
 
+def _parse_duration_text(text):
+    parts = [p for p in re.findall(r"\d+", text or "")]
+    if len(parts) == 2:
+        return int(parts[0]) * 60 + int(parts[1])
+    if len(parts) == 3:
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+    return 0
+
+
 def get_popular_long_videos_from_channel():
-    """
-    Fetch popular long-form YouTube videos strictly under MAX_VIDEO_DURATION (default < 30 min)
-    and above MIN_VIDEO_DURATION (default >= 2 min), sorted by highest view count first.
-    """
     if CUSTOM_VIDEO_URL:
         vid = extract_video_id(CUSTOM_VIDEO_URL)
         if vid:
@@ -382,7 +410,6 @@ def get_popular_long_videos_from_channel():
     print(f"Fetching POPULAR videos (< {MAX_VIDEO_DURATION // 60} min) from {videos_url}...")
     candidates = []
 
-    # Method 1: yt-dlp flat playlist extraction + sort by view_count descending
     if HAS_YTDLP:
         try:
             ydl_opts = {
@@ -402,17 +429,13 @@ def get_popular_long_videos_from_channel():
                     dur = entry.get("duration")
                     views = int(entry.get("view_count") or 0)
                     title = entry.get("title") or ""
-                    if not vid or len(vid) != 11:
-                        continue
-                    # Enforce strictly under 30 minutes (< MAX_VIDEO_DURATION) and skip Shorts
-                    if dur is None:
+                    if not vid or len(vid) != 11 or dur is None:
                         continue
                     if dur < MIN_VIDEO_DURATION or dur >= MAX_VIDEO_DURATION:
                         continue
                     candidates.append({"id": vid, "views": views, "duration": dur, "title": title})
 
             if candidates:
-                # Sort by view_count descending (most popular first)
                 candidates.sort(key=lambda x: x["views"], reverse=True)
                 print(f"Found {len(candidates)} popular videos under {MAX_VIDEO_DURATION // 60} min. Top 5:")
                 for top in candidates[:5]:
@@ -425,7 +448,6 @@ def get_popular_long_videos_from_channel():
 
     cid = resolve_channel_id(YOUTUBE_CHANNEL_URL)
 
-    # Method 2: RapidAPI /channel/videos?sort_by=popular fallback
     if cid and RAPIDAPI_KEY:
         try:
             url = f"https://{RAPIDAPI_HOST}/channel/videos"
@@ -437,8 +459,7 @@ def get_popular_long_videos_from_channel():
                 vids = []
                 for item in r.json().get("videos", []):
                     vid = item.get("video_id") or item.get("videoId")
-                    length_str = str(item.get("video_length") or "")
-                    dur_sec = _parse_duration_text(length_str)
+                    dur_sec = _parse_duration_text(str(item.get("video_length") or ""))
                     if dur_sec and (dur_sec < MIN_VIDEO_DURATION or dur_sec >= MAX_VIDEO_DURATION):
                         continue
                     if vid and len(vid) == 11:
@@ -448,7 +469,6 @@ def get_popular_long_videos_from_channel():
         except Exception as e:
             print(f"RapidAPI popular fetch warning: {e}")
 
-    # Method 3: YouTube RSS feed fallback
     if cid:
         try:
             rss_url = f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}"
@@ -465,16 +485,6 @@ def get_popular_long_videos_from_channel():
             print(f"RSS feed fallback warning: {e}")
 
     return []
-
-
-def _parse_duration_text(text):
-    """Parse strings like '14:22' or '1:05:10' into total seconds."""
-    parts = [p for p in re.findall(r"\d+", text or "")]
-    if len(parts) == 2:
-        return int(parts[0]) * 60 + int(parts[1])
-    if len(parts) == 3:
-        return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
-    return 0
 
 
 def get_video_title_oembed(vid):
@@ -1152,11 +1162,10 @@ def generate_synced_horror_voiceover(
 
 
 # ==================================================================
-# YouTube Title & Description Generator (Sanitized for Buffer YouTube Rules)
+# Sinhala YouTube Title, Description & Tags Generator
 # ==================================================================
 
 def _sanitize_youtube_text(text, max_len):
-    """Buffer & YouTube reject '<' and '>' in titles and descriptions."""
     cleaned = (text or "").replace("<", "").replace(">", "").strip()
     return cleaned[:max_len].strip()
 
@@ -1170,23 +1179,26 @@ def generate_youtube_metadata(orig_title):
         "#SinhalaHorror #SCP #Mystery #HorrorStory #SriLanka",
         4800,
     )
+    fallback_tags = ["Sinhala Horror", "SCP Sinhala", "Mystery", "Horror Story", "Sri Lanka"]
     try:
         raw = ai_generate(
             "You are a Sri Lankan YouTube horror channel SEO expert. "
-            "Given an English SCP/horror video title, return ONLY valid JSON with two fields:\n"
+            "Given an English SCP/horror video title, return ONLY valid JSON:\n"
             '{"title": "catchy Sinhala horror YouTube title under 85 characters", '
-            '"description": "engaging 3-4 line Sinhala horror YouTube description + 8 relevant hashtags"}\n'
+            '"description": "engaging 3-4 line Sinhala horror YouTube description + 8 hashtags", '
+            '"tags": ["tag1", "tag2", "tag3", "tag4", "tag5"]}\n'
             "Do NOT use '<' or '>' characters anywhere.",
             f"Original title: {orig_title}",
-            max_tokens=450,
+            max_tokens=500,
         )
         m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
         parsed = json.loads(m.group(0) if m else raw)
         yt_title = _sanitize_youtube_text(parsed.get("title") or fallback_title, 95)
         yt_desc = _sanitize_youtube_text(parsed.get("description") or fallback_desc, 4800)
-        return yt_title, yt_desc
+        yt_tags = [str(t)[:30] for t in (parsed.get("tags") or fallback_tags)[:10] if str(t).strip()]
+        return yt_title, yt_desc, yt_tags or fallback_tags
     except Exception:
-        return fallback_title, fallback_desc
+        return fallback_title, fallback_desc, fallback_tags
 
 
 # ==================================================================
@@ -1322,220 +1334,156 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
         raise Exception("Final video was not created correctly.")
 
 
-# ==================================================================
-# Free Public Video Hosting for Buffer (GitHub Release Asset -> Litterbox Fallback)
-# ==================================================================
-
-def upload_video_for_public_url(video_path, asset_name):
-    """
-    Buffer's GraphQL API requires a publicly accessible HTTPS URL for video assets.
-    1. On GitHub Actions (Public Repo): uploads to a GitHub Release asset (free, up to 2 GB, permanent URL).
-    2. Fallback: uploads to litterbox.catbox.moe (free 72h host, up to 1 GB).
-    """
-    if GITHUB_TOKEN and GITHUB_REPOSITORY:
-        try:
-            print(f"Hosting {asset_name} on GitHub Release ({MEDIA_RELEASE_TAG}) for Buffer...")
-            gh_headers = {
-                "Authorization": f"Bearer {GITHUB_TOKEN}",
-                "Accept": "application/vnd.github+json",
-            }
-            rel_api = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases"
-            r = requests.get(f"{rel_api}/tags/{MEDIA_RELEASE_TAG}", headers=gh_headers, timeout=30)
-            if r.status_code == 404:
-                r = requests.post(
-                    rel_api,
-                    headers=gh_headers,
-                    json={
-                        "tag_name": MEDIA_RELEASE_TAG,
-                        "name": "Buffer Media Hosting",
-                        "body": "Auto-hosted rendered videos for Buffer GraphQL publishing.",
-                        "draft": False,
-                        "prerelease": False,
-                    },
-                    timeout=30,
-                )
-            r.raise_for_status()
-            rel_data = r.json()
-            upload_url_base = rel_data["upload_url"].split("{")[0]
-
-            # Remove existing asset with the same name if re-running
-            for existing in rel_data.get("assets", []):
-                if existing.get("name") == asset_name:
-                    requests.delete(
-                        f"{rel_api}/assets/{existing['id']}", headers=gh_headers, timeout=30
-                    )
-
-            with open(video_path, "rb") as vf:
-                up = requests.post(
-                    upload_url_base,
-                    params={"name": asset_name},
-                    headers={
-                        "Authorization": f"Bearer {GITHUB_TOKEN}",
-                        "Content-Type": "video/mp4",
-                    },
-                    data=vf,
-                    timeout=1800,
-                )
-            up.raise_for_status()
-            public_url = up.json().get("browser_download_url")
-            if public_url:
-                print(f"Public video URL ready: {public_url}")
-                return public_url
-        except Exception as e:
-            print(f"GitHub Release upload warning ({str(e)[:140]}), trying Litterbox fallback...")
-
-    # Fallback: Litterbox (72-hour public file host, up to 1 GB)
-    print("Uploading rendered video to Litterbox (72h temporary public host)...")
-    with open(video_path, "rb") as vf:
-        r = requests.post(
-            "https://litterbox.catbox.moe/resources/internals/api.php",
-            data={"reqtype": "fileupload", "time": "72h"},
-            files={"fileToUpload": (asset_name, vf, "video/mp4")},
-            timeout=1800,
-        )
-    r.raise_for_status()
-    public_url = r.text.strip()
-    if not public_url.startswith("http"):
-        raise Exception(f"Unexpected host response: {public_url[:150]}")
-    print(f"Public video URL ready: {public_url}")
-    return public_url
-
-
-# ==================================================================
-# Buffer GraphQL API Publisher (YouTube Channel)
-# ==================================================================
-
-def _buffer_graphql(query, variables=None):
-    if not BUFFER_API_KEY:
-        raise Exception("BUFFER_API_KEY secret is not configured.")
-    headers = {
-        "Authorization": f"Bearer {BUFFER_API_KEY}",
-        "Content-Type": "application/json",
-    }
-    payload = {"query": query}
-    if variables is not None:
-        payload["variables"] = variables
-    r = requests.post(BUFFER_GRAPHQL_URL, headers=headers, json=payload, timeout=90)
-    r.raise_for_status()
-    data = r.json()
-    if data.get("errors"):
-        raise Exception(f"Buffer GraphQL Error: {json.dumps(data['errors'])[:300]}")
-    return data.get("data") or {}
-
-
-def get_buffer_youtube_channel_id():
-    """Return BUFFER_YOUTUBE_CHANNEL_ID if set, else auto-discover the connected YouTube channel."""
-    if BUFFER_YOUTUBE_CHANNEL_ID:
-        return BUFFER_YOUTUBE_CHANNEL_ID
-
-    print("Auto-discovering YouTube channel connected to Buffer...")
-    org_query = """
-    query GetOrganizations {
-      account {
-        organizations {
-          id
-          name
-        }
-      }
-    }
-    """
-    org_data = _buffer_graphql(org_query)
-    orgs = ((org_data.get("account") or {}).get("organizations")) or []
-    if not orgs:
-        raise Exception("No Buffer organizations found for this API key.")
-
-    ch_query = """
-    query GetChannels($orgId: OrganizationId!) {
-      channels(input: { organizationId: $orgId }) {
-        id
-        name
-        service
-      }
-    }
-    """
-    for org in orgs:
-        ch_data = _buffer_graphql(ch_query, {"orgId": org["id"]})
-        for ch in ch_data.get("channels") or []:
-            if str(ch.get("service", "")).lower() == "youtube":
-                print(f"Found Buffer YouTube channel: {ch.get('name')} ({ch.get('id')})")
-                return ch["id"]
-
-    raise Exception(
-        "No YouTube channel found in your Buffer account. Connect YouTube in Buffer or set BUFFER_YOUTUBE_CHANNEL_ID."
+def make_thumb(video, thumb_path):
+    dur = media_duration(video)
+    t = min(5.0, max(dur * 0.25, 0.5))
+    run(
+        [
+            "ffmpeg", "-y", "-ss", f"{t:.2f}", "-i", video,
+            "-frames:v", "1", "-update", "1", "-q:v", "3", thumb_path,
+        ],
+        timeout=120,
     )
 
 
-def publish_to_youtube_via_buffer(video_path, vid, yt_title, yt_description):
-    """Host rendered video publicly and publish to YouTube via Buffer GraphQL API."""
-    channel_id = get_buffer_youtube_channel_id()
-    asset_name = f"drbob_si_{vid}_{int(time.time())}.mp4"
-    public_video_url = upload_video_for_public_url(video_path, asset_name)
+# ==================================================================
+# Publisher 1: Telegram (Telethon MTProto up to 2 GB using API_ID + API_HASH)
+# ==================================================================
 
-    print(f"Publishing to YouTube via Buffer GraphQL ({BUFFER_GRAPHQL_URL})...")
-    mutation = """
-    mutation CreateYouTubePost(
-      $channelId: ChannelId!
-      $text: String!
-      $videoUrl: String!
-      $title: String!
-      $categoryId: String!
-      $mode: ShareMode!
-      $privacy: YoutubePrivacy!
-    ) {
-      createPost(
-        input: {
-          channelId: $channelId
-          text: $text
-          schedulingType: automatic
-          mode: $mode
-          assets: [
-            {
-              video: {
-                url: $videoUrl
-              }
-            }
-          ]
-          metadata: {
-            youtube: {
-              title: $title
-              categoryId: $categoryId
-              privacy: $privacy
-              madeForKids: false
-              notifySubscribers: true
-              embeddable: true
-            }
-          }
-        }
-      ) {
-        ... on PostActionSuccess {
-          post {
-            id
-            status
-            dueAt
-          }
-        }
-        ... on MutationError {
-          message
-        }
-      }
+def _resolve_telegram_target(chat_id_str):
+    s = (chat_id_str or "").strip()
+    if s.lstrip("-").isdigit():
+        return int(s)
+    return s
+
+
+def upload_to_telegram(video_path, thumb_path, yt_title, yt_desc, vid):
+    if not TELEGRAM_CHAT_ID:
+        print("TELEGRAM_CHAT_ID not set — skipping Telegram upload.")
+        return False
+
+    caption = f"🎬 {yt_title}\n\n{yt_desc[:750]}\n\nSource ID: {vid}"
+
+    # Method 1: Telethon MTProto (supports large long videos up to 2 GB!)
+    if HAS_TELETHON and TELEGRAM_API_ID and TELEGRAM_API_HASH and (TELEGRAM_BOT_TOKEN or TELEGRAM_SESSION_STRING):
+        print("Uploading video to Telegram via Telethon MTProto (supports up to 2 GB)...")
+        target = _resolve_telegram_target(TELEGRAM_CHAT_ID)
+        dur = int(media_duration(video_path))
+        w, h = (720, 1280) if VIDEO_MODE == "vertical" else (1280, 720)
+
+        async def _send():
+            if TELEGRAM_SESSION_STRING:
+                client = TelegramClient(
+                    StringSession(TELEGRAM_SESSION_STRING), TELEGRAM_API_ID, TELEGRAM_API_HASH
+                )
+                await client.start()
+            else:
+                client = TelegramClient(
+                    tempfile.mktemp(prefix="tg_bot_"), TELEGRAM_API_ID, TELEGRAM_API_HASH
+                )
+                await client.start(bot_token=TELEGRAM_BOT_TOKEN)
+            try:
+                from telethon.tl.types import DocumentAttributeVideo
+                await client.send_file(
+                    target,
+                    file=video_path,
+                    thumb=thumb_path if os.path.exists(thumb_path) else None,
+                    caption=caption[:1024],
+                    supports_streaming=True,
+                    attributes=[
+                        DocumentAttributeVideo(duration=dur, w=w, h=h, supports_streaming=True)
+                    ],
+                )
+            finally:
+                await client.disconnect()
+
+        asyncio.run(_send())
+        print("Telegram MTProto upload complete!")
+        return True
+
+    # Method 2: Standard Bot API fallback (only works for files <= 50 MB)
+    if TELEGRAM_BOT_TOKEN:
+        size_mb = os.path.getsize(video_path) / (1024 * 1024)
+        if size_mb > 49.5:
+            raise Exception(
+                f"Video is {size_mb:.1f} MB (>50 MB Bot API limit). Set TELEGRAM_API_ID & TELEGRAM_API_HASH for 2 GB Telethon upload."
+            )
+        print(f"Uploading video ({size_mb:.1f} MB) via Telegram Bot API...")
+        with open(video_path, "rb") as vf:
+            r = requests.post(
+                f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendVideo",
+                data={"chat_id": TELEGRAM_CHAT_ID, "caption": caption[:1024], "supports_streaming": "true"},
+                files={"video": vf},
+                timeout=600,
+            )
+        r.raise_for_status()
+        print("Telegram Bot API upload complete!")
+        return True
+
+    print("Telegram credentials incomplete — skipping Telegram upload.")
+    return False
+
+
+# ==================================================================
+# Publisher 2: YouTube Data API v3 (Direct Long Video Upload)
+# ==================================================================
+
+def upload_to_youtube_v3(video_path, thumb_path, yt_title, yt_desc, yt_tags):
+    if not (YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN):
+        print("YouTube Data API v3 credentials not set — skipping YouTube upload.")
+        return None
+    if not HAS_YOUTUBE_API:
+        raise Exception("google-api-python-client / google-auth not installed.")
+
+    print("Uploading long video directly via YouTube Data API v3...")
+    creds = Credentials(
+        token=None,
+        refresh_token=YT_REFRESH_TOKEN,
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id=YT_CLIENT_ID,
+        client_secret=YT_CLIENT_SECRET,
+        scopes=["https://www.googleapis.com/auth/youtube.upload"],
+    )
+    creds.refresh(GoogleAuthRequest())
+    youtube = google_build("youtube", "v3", credentials=creds)
+
+    body = {
+        "snippet": {
+            "title": yt_title[:100],
+            "description": yt_desc[:5000],
+            "tags": yt_tags,
+            "categoryId": YOUTUBE_CATEGORY_ID,
+            "defaultLanguage": "si",
+        },
+        "status": {
+            "privacyStatus": YOUTUBE_PRIVACY,
+            "selfDeclaredMadeForKids": False,
+        },
     }
-    """
-    variables = {
-        "channelId": channel_id,
-        "text": yt_description,
-        "videoUrl": public_video_url,
-        "title": yt_title,
-        "categoryId": YOUTUBE_CATEGORY_ID,
-        "mode": BUFFER_POST_MODE,
-        "privacy": YOUTUBE_PRIVACY,
-    }
-    res = _buffer_graphql(mutation, variables)
-    result = res.get("createPost") or {}
-    if result.get("message"):
-        raise Exception(f"Buffer createPost rejected: {result['message']}")
-    post = result.get("post") or {}
-    print(f"Buffer YouTube post created! ID={post.get('id')}, status={post.get('status')}")
-    return post
+
+    media = MediaFileUpload(video_path, chunksize=8 * 1024 * 1024, resumable=True, mimetype="video/mp4")
+    req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+
+    response = None
+    while response is None:
+        status, response = req.next_chunk()
+        if status:
+            print(f" - YouTube upload progress: {int(status.progress() * 100)}%")
+
+    uploaded_id = response.get("id")
+    print(f"YouTube upload complete! Watch URL: https://www.youtube.com/watch?v={uploaded_id}")
+
+    if uploaded_id and os.path.exists(thumb_path):
+        try:
+            youtube.thumbnails().set(
+                videoId=uploaded_id,
+                media_body=MediaFileUpload(thumb_path, mimetype="image/jpeg"),
+            ).execute()
+            print("Custom YouTube thumbnail set!")
+        except Exception as te:
+            print(f"Thumbnail set note (channel verification may be required): {str(te)[:120]}")
+
+    return uploaded_id
 
 
 # ==================================================================
@@ -1547,15 +1495,32 @@ def process(vid, skip_upload=False):
         prepare_cookies_file(wd)
         src = os.path.join(wd, "in.mp4")
         orig_title = download_video(vid, src)
-        yt_title, yt_desc = generate_youtube_metadata(orig_title)
+        yt_title, yt_desc, yt_tags = generate_youtube_metadata(orig_title)
         out = os.path.join(wd, "out.mp4")
+        thumb = os.path.join(wd, "thumb.jpg")
         final_edit(vid, src, out, wd, title=orig_title)
+        make_thumb(out, thumb)
+
         if skip_upload:
             local_out = f"output_{vid}.mp4"
             shutil.copy2(out, local_out)
             print(f"Upload skipped (--no-upload). Saved locally to {local_out}")
-        else:
-            publish_to_youtube_via_buffer(out, vid, yt_title, yt_desc)
+            return
+
+        sent_tg = False
+        sent_yt = None
+
+        if TELEGRAM_CHAT_ID:
+            sent_tg = upload_to_telegram(out, thumb, yt_title, yt_desc, vid)
+
+        if YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN:
+            sent_yt = upload_to_youtube_v3(out, thumb, yt_title, yt_desc, yt_tags)
+
+        if not sent_tg and not sent_yt:
+            raise Exception(
+                "No upload destination configured! Set Telegram secrets (TELEGRAM_API_ID, TELEGRAM_API_HASH, "
+                "TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID) and/or YouTube Data API v3 secrets (YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN)."
+            )
 
 
 def run_self_test(output_video_path="test_output.mp4"):
