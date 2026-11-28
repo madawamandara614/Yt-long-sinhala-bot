@@ -1,0 +1,89 @@
+name: Dr Bob Sinhala Horror YouTube Bot (Buffer)
+
+on:
+  schedule:
+    # Runs once daily at 12:30 UTC (6:00 PM Sri Lanka Time)
+    - cron: "30 12 * * *"
+  workflow_dispatch:
+    inputs:
+      custom_video_url:
+        description: "Optional: Specific YouTube video URL to process"
+        required: false
+        default: ""
+      video_mode:
+        description: "Video layout: landscape (16:9) or vertical (9:16)"
+        required: false
+        default: "landscape"
+
+permissions:
+  contents: write
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system dependencies (FFmpeg + Sinhala Noto Fonts)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Sinhala Horror YouTube Bot
+        env:
+          # Target YouTube Channel (Popular videos strictly under 30 min)
+          YOUTUBE_CHANNEL_URL: "https://www.youtube.com/@Dr_Bob"
+          CUSTOM_VIDEO_URL: ${{ github.event.inputs.custom_video_url || '' }}
+          VIDEO_MODE: ${{ github.event.inputs.video_mode || 'landscape' }}
+          MIN_VIDEO_DURATION: "120"
+          MAX_VIDEO_DURATION: "1800"
+          CHANNEL_SCAN_LIMIT: "200"
+
+          # Spooky Sinhala Male Voice Settings (Edge-TTS — 100% Free)
+          TTS_VOICE: "si-LK-SameeraNeural"
+          TTS_PITCH: "-10Hz"
+          TTS_RATE: "-5%"
+          SPOOKY_AUDIO_FX: "true"
+          ADD_DARK_AMBIENCE: "true"
+
+          # Buffer GraphQL API Settings (YouTube Publishing)
+          BUFFER_GRAPHQL_URL: "https://api.buffer.com"
+          BUFFER_POST_MODE: "shareNow"
+          YOUTUBE_CATEGORY_ID: "24"
+          YOUTUBE_PRIVACY: "public"
+
+          # Built-in GitHub Token for free Release media hosting (Buffer needs a public MP4 URL)
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+          # Secrets (Add these under Repo Settings -> Secrets and variables -> Actions)
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          BUFFER_YOUTUBE_CHANNEL_ID: ${{ secrets.BUFFER_YOUTUBE_CHANNEL_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          YT_COOKIES_B64: ${{ secrets.YT_COOKIES_B64 }}
+          RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
+        run: python bot.py
+
+      - name: Commit updated done.txt
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ -f done.txt ] && [ -n "$(git status --porcelain done.txt)" ]; then
+            git add done.txt
+            git commit -m "Update processed videos list [skip ci]"
+            git push
+          fi
