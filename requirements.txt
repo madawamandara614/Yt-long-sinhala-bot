@@ -1,0 +1,10 @@
+yt-dlp[default]
+edge-tts
+gTTS
+youtube-transcript-api
+requests
+Pillow
+curl_cffi
+pytubefix
+PySocks
+bgutil-ytdlp-pot-provider
