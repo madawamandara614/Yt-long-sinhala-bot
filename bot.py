@@ -99,11 +99,12 @@ GEMINI_API_KEYS = [
     for k in (os.getenv("GEMINI_API_KEYS") or os.getenv("GEMINI_API_KEY") or "").split(",")
     if k.strip()
 ]
+# Prioritize strongest Sinhala-capable Gemini models first
 GEMINI_MODELS = [
     m.strip()
     for m in os.getenv(
         "GEMINI_MODELS",
-        "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.8-flash",
+        "gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite",
     ).split(",")
     if m.strip()
 ]
@@ -126,7 +127,6 @@ YT_REFRESH_TOKEN = os.getenv("YT_REFRESH_TOKEN", "").strip()
 YOUTUBE_CATEGORY_ID = os.getenv("YOUTUBE_CATEGORY_ID", "24").strip()
 YOUTUBE_PRIVACY = os.getenv("YOUTUBE_PRIVACY", "public").strip()
 
-# YouTube Cookies (Optional — store in GitHub Secret YT_COOKIES_B64 or YT_COOKIES)
 YT_COOKIES_B64 = os.getenv("YT_COOKIES_B64", "").strip()
 YT_COOKIES = os.getenv("YT_COOKIES", "").strip()
 
@@ -136,20 +136,19 @@ MAX_TRIES = int(os.getenv("MAX_TRIES", "3"))
 VIDEO_MODE = os.getenv("VIDEO_MODE", "landscape").strip().lower()
 SPEED = float(os.getenv("VIDEO_SPEED", "1.02"))
 
-# Natural Deep Sinhala Male Voice (Edge-TTS si-LK-SameeraNeural — Natural & Human-like)
-# NOTE: Gentle pitch (-4Hz) and rate (-2%) avoid robotic distortion while sounding deep & suspenseful
+# Crystal-Clear Natural Sinhala Male Voice (Edge-TTS si-LK-SameeraNeural)
+# -2Hz keeps consonants super clear (no blurring/robotic sound) while -4% gives calm storytelling pace
 VOICE = os.getenv("TTS_VOICE", "si-LK-SameeraNeural").strip()
-VOICE_PITCH = os.getenv("TTS_PITCH", "-4Hz").strip()
-VOICE_RATE = os.getenv("TTS_RATE", "-2%").strip()
+VOICE_PITCH = os.getenv("TTS_PITCH", "-2Hz").strip()
+VOICE_RATE = os.getenv("TTS_RATE", "-4%").strip()
 SPOOKY_AUDIO_FX = os.getenv("SPOOKY_AUDIO_FX", "true").lower() == "true"
 ADD_DARK_AMBIENCE = os.getenv("ADD_DARK_AMBIENCE", "true").lower() == "true"
 
-# Target Sinhala narration density (~2.25 Sinhala words per second at natural storytelling pace)
-WORDS_PER_SECOND = float(os.getenv("WORDS_PER_SECOND", "2.25"))
+WORDS_PER_SECOND = float(os.getenv("WORDS_PER_SECOND", "2.15"))
 
 INTRO_TEXT = os.getenv(
     "INTRO_TEXT",
-    "අද අපි කතා කරන්න යන්නේ හිතාගන්නවත් බැරි, හරිම අභිරහස් සහ භයානක සිදුවීමක් ගැන. කතාව අවසානය වෙනකම්ම අහගෙන ඉන්න.",
+    "අද අපි කතා කරන්න යන්නේ, හිතාගන්නවත් බැරි, හරිම අභිරහස් සහ භයානක සිදුවීමක් ගැන. කතාව අවසානය වෙනකම්ම අහගෙන ඉන්න.",
 )
 OUTRO_TEXT = os.getenv(
     "OUTRO_TEXT",
@@ -940,10 +939,10 @@ def transcribe_long_audio_groq(video_path, wd):
 
 
 # ==================================================================
-# AI Storyteller: Gemini API (Primary) -> Groq Fallback
+# AI Storyteller: Gemini API (Primary — Best Sinhala) -> Groq Fallback
 # ==================================================================
 
-def gemini_generate(system_prompt, user_prompt, max_tokens=4096, temperature=0.82):
+def gemini_generate(system_prompt, user_prompt, max_tokens=4096, temperature=0.75):
     global _GEMINI_KEY_IDX
     if not GEMINI_API_KEYS:
         raise Exception("GEMINI_API_KEY is not set.")
@@ -971,7 +970,7 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=4096, temperature=0.8
                 if r.status_code == 429:
                     last_err = f"{model} rate-limited (429)"
                     _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
-                    time.sleep(2.0)
+                    time.sleep(2.5)
                     continue
                 if r.status_code != 200:
                     last_err = f"{model} HTTP {r.status_code}: {r.text[:180]}"
@@ -983,6 +982,7 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=4096, temperature=0.8
                     text = "".join(p.get("text", "") for p in parts).strip()
                     if text:
                         _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
+                        print(f"   [AI Engine: Gemini {model}]")
                         return text
             except Exception as e:
                 last_err = str(e)
@@ -1009,7 +1009,7 @@ def groq_chat(system_prompt, user_prompt, max_tokens=3000):
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
-                "temperature": 0.8,
+                "temperature": 0.7,
                 "max_tokens": max_tokens,
             }
             r = requests.post(url, headers=headers, json=payload, timeout=90)
@@ -1019,6 +1019,7 @@ def groq_chat(system_prompt, user_prompt, max_tokens=3000):
             content = (r.json()["choices"][0]["message"].get("content") or "").strip()
             content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
             if content:
+                print(f"   [AI Fallback: Groq {model_name} — check GEMINI_API_KEY for best Sinhala!]")
                 return content
         except Exception as e:
             last_err = str(e)
@@ -1030,31 +1031,86 @@ def ai_generate(system_prompt, user_prompt, max_tokens=4096):
         try:
             return gemini_generate(system_prompt, user_prompt, max_tokens=max_tokens)
         except Exception as e:
-            print(f"Gemini warning ({str(e)[:120]}), trying Groq fallback...")
+            print(f"Gemini warning ({str(e)[:140]}), trying Groq fallback...")
     if GROQ_API_KEY:
         return groq_chat(system_prompt, user_prompt, max_tokens=min(max_tokens, 3200))
     raise Exception("Neither GEMINI_API_KEY nor GROQ_API_KEY is configured.")
 
 
 # ==================================================================
-# Continuous Natural Sinhala Horror Storytelling Engine (NO Choppy Gaps!)
+# Phonetic Sinhala Pronunciation Cleaner for Edge-TTS (Zero Mangled English!)
 # ==================================================================
 
-def _clean_narration_text(text):
-    """Strip markdown, brackets, labels, emojis so Edge-TTS reads pure human Sinhala."""
+_SINHALA_DIGIT_MAP = {
+    "0": "බිංදුව",
+    "1": "එක",
+    "2": "දෙක",
+    "3": "තුන",
+    "4": "හතර",
+    "5": "පහ",
+    "6": "හය",
+    "7": "හත",
+    "8": "අට",
+    "9": "නවය",
+}
+
+_COMMON_PHONETIC_TERMS = [
+    (r"\bSCP\s*Foundation\b", "එස් සී පී ෆවුන්ඩේෂන්"),
+    (r"\bDr\.?\s*Bob\b", "ඩොක්ටර් බොබ්"),
+    (r"\bD[\-\s]?Class\b", "ඩී ක්ලාස්"),
+    (r"\bO5\s*Council\b", "ඕ ෆයිව් කවුන්සිල්"),
+    (r"\bKeter\b", "කීටර්"),
+    (r"\bEuclid\b", "යුක්ලිඩ්"),
+    (r"\bThaumiel\b", "තෝමියෙල්"),
+    (r"\bApollyon\b", "ඇපොලියොන්"),
+    (r"\bSafe\s*Class\b", "සේෆ් ක්ලාස්"),
+    (r"\bSite[\-\s]?(\d+)\b", lambda m: "සයිට් " + " ".join(_SINHALA_DIGIT_MAP[d] for d in m.group(1))),
+    (r"\bSCP[\-\s]?(\d+)\b", lambda m: "එස් සී පී " + " ".join(_SINHALA_DIGIT_MAP[d] for d in m.group(1))),
+    (r"\bSCP\b", "එස් සී පී"),
+    (r"\bMTF\b", "එම් ටී එෆ්"),
+    (r"\bCCTV\b", "සී සී ටී වී"),
+    (r"\bDNA\b", "ඩී එන් ඒ"),
+    (r"\bFBI\b", "එෆ් බී අයි"),
+    (r"\bCIA\b", "සී අයි ඒ"),
+    (r"\bAI\b", "ඒ අයි"),
+    (r"\bVIP\b", "වී අයි පී"),
+    (r"\bUSA\b", "ඇමරිකාව"),
+    (r"\bFoundation\b", "ෆවුන්ඩේෂන්"),
+    (r"\bContainment\b", "කන්ටේන්මන්ට්"),
+    (r"\bAnomaly\b", "අනොමලි"),
+    (r"\bResearcher\b", "පර්යේෂකයා"),
+    (r"\bAgent\b", "ඒජන්ට්"),
+    (r"\bDoctor\b", "ඩොක්ටර්"),
+    (r"\bDr\.", "ඩොක්ටර්"),
+]
+
+
+def sinhala_phonetic_cleanup(text):
+    """
+    Guarantee crystal-clear Sinhala TTS pronunciation by stripping symbols and converting
+    any leftover English SCP codes/acronyms into exact phonetic Sinhala spelling.
+    """
     t = re.sub(r"\[[^\]]*\]", "", text or "")
     t = re.sub(r"\([^)]*\)", "", t)
-    t = re.sub(r"[*_#`~<>|]", "", t)
+    t = re.sub(r"[*_#`~<>|\"“”‘’]", "", t)
     t = re.sub(r"^(?:Part|Chapter|කොටස)\s*\d+[:.\-\s]*", "", t, flags=re.IGNORECASE | re.MULTILINE)
+
+    for pattern, repl in _COMMON_PHONETIC_TERMS:
+        t = re.sub(pattern, repl, t, flags=re.IGNORECASE)
+
+    # Convert dashes between words into natural commas for smooth TTS breathing
+    t = re.sub(r"\s*[—–\-]+\s*", ", ", t)
+    t = re.sub(r"\s+,", ",", t)
+    t = re.sub(r",{2,}", ",", t)
     t = re.sub(r"\n{3,}", "\n\n", t)
     return t.strip()
 
 
+# ==================================================================
+# Continuous Natural Sinhala Storytelling + Proofreading Engine
+# ==================================================================
+
 def group_segments_into_chapters(segments, total_video_sec, chapter_sec=210.0):
-    """
-    Split the full transcript into 3 to 5 large continuous story chapters (~3.5 min each)
-    so Gemini writes a rich, deeply connected Sinhala horror story with zero abrupt cuts.
-    """
     if not segments:
         return [
             {
@@ -1096,27 +1152,57 @@ def group_segments_into_chapters(segments, total_video_sec, chapter_sec=210.0):
     return result
 
 
+def polish_sinhala_for_tts(raw_script):
+    """
+    2nd-pass Sri Lankan Sinhala Editor + Phonetic Pronunciation Polisher.
+    Fixes grammar/spelling mistakes AND converts any remaining English words or digits
+    into crystal-clear Sinhala phonetic spelling so Edge-TTS reads every word cleanly.
+    """
+    if not GEMINI_API_KEYS or not raw_script.strip():
+        return sinhala_phonetic_cleanup(raw_script)
+
+    # Check if there are any English letters or digits or if we should polish grammar
+    editor_system = (
+        "ඔබ ශ්‍රී ලංකාවේ ප්‍රවීණ සිංහල භාෂා සංස්කාරකවරයෙක් සහ හඬකැවීම් (Voiceover) පිටපත් සකසන්නෙකි.\n"
+        "පහත සිංහල කතා පිටපත සිංහල TTS කටහඬකට ඉතාම පැහැදිලිව කියවීමට හැකි වන සේ සංස්කරණය කරන්න:\n"
+        "1. සියලුම සිංහල අක්ෂර වින්‍යාස (spelling) සහ ව්‍යාකරණ වැරදි නිවැරදි කර, 100% ස්වභාවික ශ්‍රී ලාංකික කථන සිංහලෙන් ලියන්න.\n"
+        "2. ඉංග්‍රීසි අකුරු (A-Z) හෝ ඉලක්කම් (0-9) එකක්වත් තියන්න එපා! සෑම ඉංග්‍රීසි වචනයක්ම, නමක්ම, සහ ඉලක්කමක්ම "
+        "සිංහලෙන් හරියටම උච්චාරණය වෙන විදියට සිංහල අකුරෙන්ම ලියන්න "
+        "(උදා: SCP-096 -> එස් සී පී බිංදුවයි නවයයි හය, Foundation -> ෆවුන්ඩේෂන්, Keter -> කීටර්, "
+        "Lab -> ලැබ් එක, Security -> සිකියුරිටි, 1995 -> එක්දාස් නවසිය අනූ පහ, 20 -> විස්ස).\n"
+        "3. වාක්‍යවල දිග අඩු කරන්න එපා — කතාවේ සම්පූර්ණ දිග එලෙසම තබාගන්න.\n"
+        "4. හුස්ම ගන්න තැන්වලට කොමා (,) සහ තිත් (.) නිවැරදිව යොදන්න. අමතර සටහන් කිසිවක් නොදා සංස්කරණය කළ සිංහල පෙළ පමණක් දෙන්න."
+    )
+    try:
+        polished = gemini_generate(editor_system, raw_script, max_tokens=4096, temperature=0.35)
+        if polished and len(polished.split()) >= int(len(raw_script.split()) * 0.7):
+            return sinhala_phonetic_cleanup(polished)
+    except Exception as e:
+        print(f"Sinhala proofread pass note: {str(e)[:100]}")
+
+    return sinhala_phonetic_cleanup(raw_script)
+
+
 def write_continuous_sinhala_story(chapters, title):
-    """
-    Write one seamless, natural, human-like spoken Sinhala horror narration across all chapters.
-    Passes the ending of each chapter into the next chapter so the story flows without breaks,
-    and expands any chapter that comes back too short so there are zero silent gaps!
-    """
     system_prompt = (
-        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය යූටියුබ් භයානක හා අභිරහස් කතා (Horror / SCP Mystery Storytelling) "
-        "කියන දක්ෂ කථිකයෙකි. ඔබේ කටහඬින් මිනිසෙක් ස්වභාවිකව කතාවක් කියන ආකාරයටම මෙම ස්ක්‍රිප්ට් එක ලියන්න.\n\n"
+        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය යූටියුබ් භයානක හා අභිරහස් කතා (Horror / SCP Mystery) "
+        "කියන දක්ෂ සිංහල කථිකයෙකි.\n\n"
         "ඉතා වැදගත් නීති:\n"
-        "1. 100% ස්වභාවික කථන සිංහල (Spoken Sinhala) භාවිතා කරන්න. පොත්වල තියෙන වගේ නීරස වචන "
-        "('වන්නේය', 'කළේය', 'සිදුවූයේය', 'ගමන් කළේය') කිසිසේත්ම භාවිතා කරන්න එපා. ඒ වෙනුවට "
-        "'වුණා', 'කළා', 'තිබුණා', 'හැබැයි ඊට පස්සේ...', 'ඔයාලා හිතනවද...', 'ඇත්තටම එතන වුණේ...' වගේ "
-        "ඇත්තම මනුස්සයෙක් කතාවක් කියන රටාවෙන් ලියන්න.\n"
-        "2. කතාව කැඩෙන්නේ නැතුව එක දිගටම කුතුහලය, භීතිය සහ සිදුවීම් විස්තරාත්මකව ගලාගෙන යන්න ලියන්න.\n"
-        "3. ඉල්ලා ඇති වචන ගණන (target words) අනිවාර්යයෙන්ම සම්පූර්ණ කරන්න — කෙටි කරන්න එපා! "
-        "සිදුවීම්, පරිසරයේ අඳුරු බව, චරිතවල බිය සහ කුතුහලය රසවත්ව විස්තර කරන්න.\n"
-        "4. මුල් වීඩියෝවේ ඇති Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් සම්පූර්ණයෙන්ම ඉවත් කරන්න.\n"
-        "5. කටහඬින් කෙලින්ම කියවිය හැකි පිරිසිදු සිංහල ඡේද පමණක් ලියන්න. ඉමෝජි, තරු ලකුණු (*), "
-        "මාතෘකා (Part 1 වැනි), හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා.\n"
-        "6. ස්වභාවිකව හුස්ම ගන්න තැන්වලට කොමා (,) සහ තිත් (.) නිවැරදිව යොදන්න."
+        "1. 100% නිවැරදි, පැහැදිලි, ස්වභාවික ශ්‍රී ලාංකික කථන සිංහල (Spoken Sinhala) භාවිතා කරන්න. "
+        "ව්‍යාකරණ වැරදි හෝ නීරස පොත් භාෂාව ('වන්නේය', 'කළේය') භාවිතා කරන්න එපා. "
+        "'වුණා', 'කළා', 'තිබුණා', 'හැබැයි ඊට පස්සේ...', 'ඇත්තටම එතන වුණේ...' ලෙස මිනිසෙක් කතාවක් කියන රටාවෙන් ලියන්න.\n"
+        "2. **ඉංග්‍රීසි අකුරු (A-Z) සහ ඉලක්කම් (0-9) කිසිසේත්ම භාවිතා කරන්න එපා!** "
+        "සෑම ඉංග්‍රීසි නමක්ම, තාක්ෂණික වචනයක්ම, සහ අංකයක්ම කටහඬින් හරියටම උච්චාරණය වෙන ලෙස සිංහල අකුරෙන්ම ලියන්න:\n"
+        "   - SCP-096 -> එස් සී පී බිංදුවයි නවයයි හය\n"
+        "   - SCP Foundation -> එස් සී පී ෆවුන්ඩේෂන් එක\n"
+        "   - Keter / Euclid -> කීටර් / යුක්ලිඩ්\n"
+        "   - Site-19 -> සයිට් දහනවය\n"
+        "   - Researcher -> පර්යේෂකයා\n"
+        "   - Security camera -> සිකියුරිටි කැමරා\n"
+        "3. ඉල්ලා ඇති වචන ගණන (target words) අනිවාර්යයෙන්ම සම්පූර්ණ කරන්න — කතාව කෙටි කරන්න එපා.\n"
+        "4. Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් සම්පූර්ණයෙන්ම ඉවත් කරන්න.\n"
+        "5. ඉමෝජි, තරු ලකුණු (*), මාතෘකා, හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා. "
+        "කටහඬින් කෙලින්ම කියවිය හැකි පිරිසිදු සිංහල ඡේද පමණක් ලියන්න."
     )
 
     total_chapters = len(chapters)
@@ -1133,7 +1219,7 @@ def write_continuous_sinhala_story(chapters, title):
         elif part_num == total_chapters:
             flow_note = (
                 f"පෙර කොටස අවසන් වූයේ මෙසේය: \"{prev_tail}\"\n"
-                "එතැනින්ම කතාව කැඩෙන්නේ නැතුව දිගටම ගෙනගොස්, කතාවට තියුණු, හිතේ රැඳෙන අවසානයක් දෙන්න."
+                "එතැනින්ම කතාව කැඩෙන්නේ නැතුව දිගටම ගෙනගොස්, තියුණු අවසානයක් දෙන්න."
             )
         else:
             flow_note = (
@@ -1146,46 +1232,46 @@ def write_continuous_sinhala_story(chapters, title):
         user_prompt = (
             f"Video Title: {title}\n"
             f"Story Part: {part_num} of {total_chapters}\n"
-            f"Required Length: AT LEAST {min_words} to {target_words} Sinhala words (about {int(ch['duration'])} seconds of continuous narration).\n"
+            f"Required Length: AT LEAST {min_words} to {target_words} Sinhala words.\n"
             f"{flow_note}\n\n"
             f"Original English Transcript for this section:\n{src_text}\n\n"
-            "Write ONLY the continuous spoken Sinhala story paragraphs for this section:"
+            "Write ONLY pure spoken Sinhala story paragraphs (ZERO English letters, ZERO digits):"
         )
 
         try:
-            script = _clean_narration_text(ai_generate(system_prompt, user_prompt, max_tokens=4096))
+            script = sinhala_phonetic_cleanup(ai_generate(system_prompt, user_prompt, max_tokens=4096))
         except Exception as e:
             print(f"Story chapter {part_num} warning: {str(e)[:120]}")
             script = ""
 
-        # If script came back too short (< 72% of target), ask AI to expand smoothly so voice never stops early
+        # Expand if too short
         word_count = len(script.split())
         if script and word_count < int(target_words * 0.72) and target_words >= 80:
-            print(f"Chapter {part_num} had {word_count}/{target_words} words — expanding for fuller flow...")
+            print(f"Chapter {part_num} had {word_count}/{target_words} words — expanding...")
             try:
                 expand_prompt = (
-                    f"පහත සිංහල කතා කොටස දැනට වචන {word_count} ක් පමණයි. මෙය වීඩියෝවේ වේලාවට ගැළපෙන්න "
-                    f"වචන {target_words} ක් පමණ වෙනකම් තවත් රසවත්ව, භයානක පරිසර විස්තර සහ සිදුවීම් එකතු කර "
-                    "එක දිගට ගලාගෙන යන ස්වභාවික කථන සිංහලෙන් සම්පූර්ණ කර නැවත ලියන්න.\n\n"
+                    f"පහත සිංහල කතා කොටස දැනට වචන {word_count} ක් පමණයි. මෙය වචන {target_words} ක් පමණ වෙනකම් "
+                    "තවත් රසවත්ව, පැහැදිලි කථන සිංහලෙන් සම්පූර්ණ කර නැවත ලියන්න (ඉංග්‍රීසි අකුරු හෝ ඉලක්කම් එපා).\n\n"
                     f"Source details:\n{src_text[:5000]}\n\nCurrent draft:\n{script}"
                 )
-                expanded = _clean_narration_text(ai_generate(system_prompt, expand_prompt, max_tokens=4096))
+                expanded = sinhala_phonetic_cleanup(ai_generate(system_prompt, expand_prompt, max_tokens=4096))
                 if len(expanded.split()) > word_count:
                     script = expanded
-                    word_count = len(script.split())
             except Exception as e:
                 print(f"Chapter {part_num} expansion skipped: {str(e)[:100]}")
 
-        if not script:
+        # 2nd-pass Sinhala Proofread & Phonetic Polish so grammar & English pronunciation are crystal clear
+        if script:
+            script = polish_sinhala_for_tts(script)
+        else:
             script = (
                 "මේ අඳුරු අභිරහස ඇතුළේ තවත් භයානක දේවල් සිද්ධ වෙමින් තිබුණා. "
                 "එතැන හිටපු කාටවත් හිතාගන්න බැරි විදියට හැමදේම වෙනස් වෙන්න පටන් ගත්තා."
             )
 
-        print(f" - Chapter {part_num}/{total_chapters} written: {len(script.split())} Sinhala words (target ~{target_words}).")
+        print(f" - Chapter {part_num}/{total_chapters} finalized: {len(script.split())} Sinhala words (target ~{target_words}).")
         story_chapters.append(script)
 
-        # Save last 2 sentences for seamless continuity into next chapter
         sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", script) if s.strip()]
         prev_tail = " ".join(sents[-2:])[-350:] if sents else script[-250:]
         time.sleep(1.0)
@@ -1193,11 +1279,7 @@ def write_continuous_sinhala_story(chapters, title):
     return story_chapters
 
 
-def _split_into_tts_paragraphs(text, max_chars=550):
-    """
-    Split a chapter into natural 2-3 sentence paragraphs (~15-25s each) so Edge-TTS
-    speaks with smooth human intonation and never cuts mid-sentence.
-    """
+def _split_into_tts_paragraphs(text, max_chars=520):
     raw_paras = [p.strip() for p in re.split(r"\n+", text) if p.strip()]
     chunks = []
     for p in raw_paras:
@@ -1218,11 +1300,11 @@ def _split_into_tts_paragraphs(text, max_chars=550):
 
 
 # ==================================================================
-# Natural Deep Sinhala Male TTS (Edge-TTS si-LK-SameeraNeural + Warm Studio Mastering)
+# Crystal-Clear Natural Sinhala Male TTS (Edge-TTS si-LK-SameeraNeural)
 # ==================================================================
 
 def make_natural_sinhala_tts(text, out_path):
-    clean_text = (text or "").strip()
+    clean_text = sinhala_phonetic_cleanup(text)
     if not clean_text:
         silent_audio(out_path, 0.35)
         return
@@ -1255,7 +1337,7 @@ def make_natural_sinhala_tts(text, out_path):
             run(
                 [
                     "ffmpeg", "-y", "-i", gtts_raw,
-                    "-filter:a", "asetrate=24000*0.92,atempo=1.06,aresample=44100",
+                    "-filter:a", "asetrate=24000*0.95,atempo=1.04,aresample=44100",
                     "-ac", "2", raw_tts,
                 ],
                 timeout=120,
@@ -1270,12 +1352,12 @@ def make_natural_sinhala_tts(text, out_path):
         silent_audio(out_path, 0.5)
         return
 
-    # Warm, natural broadcast/horror storyteller EQ (NO harsh robotic metallic echo!)
+    # Clean vocal clarity EQ (crisp Sinhala consonants + subtle warm bass, zero distortion)
     if SPOOKY_AUDIO_FX:
         afilter = (
             "aresample=44100,aformat=channel_layouts=stereo,"
-            "highpass=f=70,lowshelf=g=3.5:f=130,"
-            "equalizer=f=3200:t=q:w=1.2:g=1.5,"
+            "highpass=f=75,lowshelf=g=2.2:f=120,"
+            "equalizer=f=2800:t=q:w=1.2:g=2.0,"
             "alimiter=limit=0.95"
         )
     else:
@@ -1301,10 +1383,9 @@ def generate_continuous_horror_voiceover(vid, video_path, audio_out_path, wd, ti
         segments = transcribe_long_audio_groq(video_path, wd)
 
     chapters = group_segments_into_chapters(segments, target_dur, chapter_sec=210.0)
-    print(f"Story divided into {len(chapters)} continuous chapters for {target_dur:.0f}s video. Writing Sinhala script...")
+    print(f"Story divided into {len(chapters)} continuous chapters for {target_dur:.0f}s video. Writing & polishing Sinhala...")
     story_chapters = write_continuous_sinhala_story(chapters, title)
 
-    # Tiny natural human breath pauses (0.30s between paragraphs, 0.55s between chapters)
     short_pause = os.path.join(wd, "pause_short.mp3")
     chap_pause = os.path.join(wd, "pause_chap.mp3")
     silent_audio(short_pause, 0.30)
@@ -1313,9 +1394,9 @@ def generate_continuous_horror_voiceover(vid, video_path, audio_out_path, wd, ti
     concat_files = []
     part_idx = 0
 
-    print("Synthesizing continuous natural Sinhala narration (si-LK-SameeraNeural)...")
+    print("Synthesizing clear natural Sinhala narration (si-LK-SameeraNeural)...")
     for c_idx, ch_text in enumerate(story_chapters):
-        paras = _split_into_tts_paragraphs(ch_text, max_chars=550)
+        paras = _split_into_tts_paragraphs(ch_text, max_chars=520)
         for p_idx, p_text in enumerate(paras):
             part_path = os.path.join(wd, f"story_part_{part_idx:03d}.mp3")
             make_natural_sinhala_tts(p_text, part_path)
@@ -1332,7 +1413,6 @@ def generate_continuous_horror_voiceover(vid, video_path, audio_out_path, wd, ti
         silent_audio(audio_out_path, max(target_dur, 3.0))
         return
 
-    # Concatenate seamlessly end-to-end with zero dead gaps
     concat_list = os.path.join(wd, "concat_voice.txt")
     with open(concat_list, "w", encoding="utf-8") as cf:
         for fp in concat_files:
@@ -1348,15 +1428,13 @@ def generate_continuous_horror_voiceover(vid, video_path, audio_out_path, wd, ti
         timeout=900,
     )
 
-    # Gentle global tempo fit so narration runs parallel to the entire video smoothly
     actual_dur = media_duration(raw_full)
     print(f"Continuous voiceover built: {actual_dur:.1f}s vs target video slot {target_dur:.1f}s.")
 
     if actual_dur > 5.0 and target_dur > 5.0:
         ratio = actual_dur / target_dur
-        # Clamp tempo strictly to [0.92, 1.14] so voice always stays 100% natural and human
         if ratio > 1.03 or ratio < 0.96:
-            clamped = max(0.92, min(1.14, ratio))
+            clamped = max(0.93, min(1.12, ratio))
             print(f"Applying gentle global pace fit (atempo={clamped:.3f})...")
             run(
                 [
@@ -1394,8 +1472,8 @@ def generate_youtube_metadata(orig_title):
         raw = ai_generate(
             "You are a Sri Lankan YouTube horror channel SEO expert. "
             "Given an English SCP/horror video title, return ONLY valid JSON:\n"
-            '{"title": "catchy Sinhala horror YouTube title under 85 characters", '
-            '"description": "engaging 3-4 line Sinhala horror YouTube description + 8 hashtags", '
+            '{"title": "catchy, grammatically correct Sinhala horror YouTube title under 85 characters", '
+            '"description": "engaging 3-4 line natural Sinhala horror YouTube description + 8 hashtags", '
             '"tags": ["tag1", "tag2", "tag3", "tag4", "tag5"]}\n'
             "Do NOT use '<' or '>' characters anywhere.",
             f"Original title: {orig_title}",
@@ -1437,7 +1515,7 @@ def make_watermark_overlay(path, w, h):
 
 
 def final_edit(vid, video, out, wd, title="SCP Horror Story"):
-    print(f"Editing video ({VIDEO_MODE} mode, dark horror grade, continuous Sinhala storytelling)...")
+    print(f"Editing video ({VIDEO_MODE} mode, dark horror grade, clear Sinhala storytelling)...")
 
     dur = media_duration(video)
     if dur <= 0:
@@ -1457,7 +1535,6 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     t_main = os.path.join(wd, "main_voice.mp3")
     generate_continuous_horror_voiceover(vid, video, t_main, wd, title=title, target_dur=story_slot_sec)
 
-    # Concatenate Intro -> Continuous Story -> Outro into one uninterrupted narration track
     pause_gap = os.path.join(wd, "gap_intro.mp3")
     silent_audio(pause_gap, 0.45)
 
@@ -1501,7 +1578,7 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
             f"[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.35,adelay=300|300[voice];"
             f"sine=frequency=55:sample_rate=44100:duration={out_dur:.2f}[d1];"
             f"sine=frequency=58.2:sample_rate=44100:duration={out_dur:.2f}[d2];"
-            f"[d1][d2]amix=inputs=2:normalize=0,lowpass=f=160,volume=0.032,"
+            f"[d1][d2]amix=inputs=2:normalize=0,lowpass=f=160,volume=0.030,"
             f"aformat=channel_layouts=stereo[drone];"
             f"[voice][drone]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,"
             f"alimiter=limit=0.95,apad[aout]"
@@ -1733,7 +1810,7 @@ def run_self_test(output_video_path="test_output.mp4"):
             ],
             timeout=120,
         )
-        final_edit("SELFTEST001", src, output_video_path, wd, title="SCP-096 Continuous Story Test")
+        final_edit("SELFTEST001", src, output_video_path, wd, title="SCP-096 Phonetic Test")
         dur = media_duration(output_video_path)
         size_kb = os.path.getsize(output_video_path) / 1024.0
         print(f"Self-test passed! Output: {output_video_path} ({dur:.2f}s, {size_kb:.1f} KB)")
