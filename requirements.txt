@@ -8,3 +8,6 @@ curl_cffi
 pytubefix
 PySocks
 bgutil-ytdlp-pot-provider
+telethon
+google-api-python-client
+google-auth
