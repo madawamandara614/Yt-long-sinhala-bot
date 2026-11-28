@@ -15,6 +15,13 @@ import xml.etree.ElementTree as ET
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
+# Ensure live unbuffered logs on GitHub Actions
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+
 # Optional third-party imports with safe fallbacks
 try:
     import yt_dlp
@@ -79,17 +86,14 @@ except ImportError:
 # Safe for Public GitHub Repositories — NEVER hardcode keys or tokens here!
 # ==================================================================
 
-# Target YouTube Channel (supports @handle URL, channel URL, or UC... Channel ID)
 YOUTUBE_CHANNEL_URL = os.getenv("YOUTUBE_CHANNEL_URL", "https://www.youtube.com/@Dr_Bob").strip()
 CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
 CUSTOM_VIDEO_URL = os.getenv("CUSTOM_VIDEO_URL", "").strip()
 
-# Popular Long Video Filtering (in seconds)
 MIN_VIDEO_DURATION = int(os.getenv("MIN_VIDEO_DURATION", "120"))     # Skip Shorts (< 2 min)
 MAX_VIDEO_DURATION = int(os.getenv("MAX_VIDEO_DURATION", "1800"))    # Strictly under 30 min (< 1800s)
-CHANNEL_SCAN_LIMIT = int(os.getenv("CHANNEL_SCAN_LIMIT", "200"))     # Videos to scan when sorting by Popular
+CHANNEL_SCAN_LIMIT = int(os.getenv("CHANNEL_SCAN_LIMIT", "200"))
 
-# AI API Keys (Set in GitHub Repo -> Settings -> Secrets and variables -> Actions)
 GEMINI_API_KEYS = [
     k.strip()
     for k in (os.getenv("GEMINI_API_KEYS") or os.getenv("GEMINI_API_KEY") or "").split(",")
@@ -113,25 +117,22 @@ TELEGRAM_API_ID = int(os.getenv("TELEGRAM_API_ID", "0") or "0")
 TELEGRAM_API_HASH = os.getenv("TELEGRAM_API_HASH", "").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_SESSION_STRING = os.getenv("TELEGRAM_SESSION_STRING", "").strip()
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()  # Channel @username, chat ID, or "me"
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
 # YouTube Data API v3 Settings (Direct Long Video Upload)
 YT_CLIENT_ID = os.getenv("YT_CLIENT_ID", "").strip()
 YT_CLIENT_SECRET = os.getenv("YT_CLIENT_SECRET", "").strip()
 YT_REFRESH_TOKEN = os.getenv("YT_REFRESH_TOKEN", "").strip()
-YOUTUBE_CATEGORY_ID = os.getenv("YOUTUBE_CATEGORY_ID", "24").strip()   # 24=Entertainment, 1=Film & Animation
-YOUTUBE_PRIVACY = os.getenv("YOUTUBE_PRIVACY", "public").strip()       # public | unlisted | private
+YOUTUBE_CATEGORY_ID = os.getenv("YOUTUBE_CATEGORY_ID", "24").strip()
+YOUTUBE_PRIVACY = os.getenv("YOUTUBE_PRIVACY", "public").strip()
 
 # YouTube Cookies (Optional — store in GitHub Secret YT_COOKIES_B64 or YT_COOKIES)
 YT_COOKIES_B64 = os.getenv("YT_COOKIES_B64", "").strip()
 YT_COOKIES = os.getenv("YT_COOKIES", "").strip()
 
-# Bot Run Limits
 PER_RUN = int(os.getenv("PER_RUN", "1"))
 MAX_TRIES = int(os.getenv("MAX_TRIES", "3"))
 
-# Video Layout & Speed
-# "landscape" (1280x720, 16:9) or "vertical" (720x1280, 9:16)
 VIDEO_MODE = os.getenv("VIDEO_MODE", "landscape").strip().lower()
 SPEED = float(os.getenv("VIDEO_SPEED", "1.02"))
 
@@ -142,7 +143,6 @@ VOICE_RATE = os.getenv("TTS_RATE", "-5%").strip()
 SPOOKY_AUDIO_FX = os.getenv("SPOOKY_AUDIO_FX", "true").lower() == "true"
 ADD_DARK_AMBIENCE = os.getenv("ADD_DARK_AMBIENCE", "true").lower() == "true"
 
-# Sinhala Horror Intro & Outro
 INTRO_TEXT = os.getenv(
     "INTRO_TEXT",
     "අඳුරු රහස් ලෝකයට ඔබව සාදරයෙන් පිළිගන්නවා. මේ භයානක කතාව අවසානය තෙක්ම බලන්න.",
@@ -153,6 +153,7 @@ OUTRO_TEXT = os.getenv(
 )
 
 BRAND_WATERMARK = os.getenv("BRAND_WATERMARK", "").strip()
+ENABLE_WARP_PROXY = os.getenv("ENABLE_WARP_PROXY", "false").lower() == "true"
 
 FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/noto/NotoSansSinhala-Bold.ttf",
@@ -207,7 +208,7 @@ def prepare_cookies_file(wd=None):
 
 
 # ==================================================================
-# Helpers & Cloud Datacenter Bypass Setup
+# Helpers & Verified Proxy Setup (Never Hangs on Dead SOCKS5!)
 # ==================================================================
 
 def _is_port_open(host, port):
@@ -218,20 +219,40 @@ def _is_port_open(host, port):
         return False
 
 
+def _verify_proxy_works(proxy_url):
+    """Verify the proxy can actually reach YouTube within 6s so we never stall on a dead tunnel."""
+    try:
+        r = requests.get(
+            "https://www.youtube.com/generate_204",
+            proxies={"http": proxy_url, "https": proxy_url},
+            timeout=6,
+        )
+        return r.status_code in (200, 204)
+    except Exception:
+        return False
+
+
 def ensure_cloud_bypass_env():
+    """
+    Optional Cloudflare WARP proxy setup (disabled by default on GitHub Actions because
+    Azure VMs block WireGuard UDP and cause SocksHTTPSConnection timeouts).
+    Only activates if ENABLE_WARP_PROXY=true AND the tunnel passes a live connectivity check.
+    """
     global WARP_PROXY, _CLOUD_ENV_READY
     if _CLOUD_ENV_READY:
         return
     _CLOUD_ENV_READY = True
 
-    if not os.getenv("GITHUB_ACTIONS") and not os.getenv("AUTO_CLOUD_BYPASS"):
+    if not ENABLE_WARP_PROXY:
+        WARP_PROXY = None
         return
 
-    if _is_port_open("127.0.0.1", 1080):
-        WARP_PROXY = "socks5h://127.0.0.1:1080"
+    candidate = "socks5h://127.0.0.1:1080"
+    if _is_port_open("127.0.0.1", 1080) and _verify_proxy_works(candidate):
+        WARP_PROXY = candidate
         return
 
-    print("Setting up Cloudflare WARP proxy for cloud runner...")
+    print("Setting up Cloudflare WARP proxy...")
     try:
         warp_dir = os.path.join(tempfile.gettempdir(), "warp_proxy")
         os.makedirs(warp_dir, exist_ok=True)
@@ -244,8 +265,7 @@ def ensure_cloud_bypass_env():
                     "curl", "-fsSL", "-o", wgcf_bin,
                     "https://github.com/ViRb3/wgcf/releases/download/v2.2.22/wgcf_2.2.22_linux_amd64",
                 ],
-                check=True,
-                timeout=30,
+                check=True, timeout=30,
             )
             os.chmod(wgcf_bin, 0o755)
 
@@ -256,8 +276,7 @@ def ensure_cloud_bypass_env():
                     "curl", "-fsSL", "-o", wp_tar,
                     "https://github.com/pufferffish/wireproxy/releases/download/v1.0.9/wireproxy_linux_amd64.tar.gz",
                 ],
-                check=True,
-                timeout=30,
+                check=True, timeout=30,
             )
             subprocess.run(["tar", "-xzf", wp_tar, "-C", warp_dir], check=True, timeout=15)
             os.chmod(wp_bin, 0o755)
@@ -286,14 +305,19 @@ def ensure_cloud_bypass_env():
             [wp_bin, "-c", prof_conf],
             cwd=warp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        for _ in range(12):
+        for _ in range(10):
             time.sleep(0.5)
             if _is_port_open("127.0.0.1", 1080):
-                WARP_PROXY = "socks5h://127.0.0.1:1080"
-                print("Cloudflare WARP proxy active on 127.0.0.1:1080!")
+                if _verify_proxy_works(candidate):
+                    WARP_PROXY = candidate
+                    print("Cloudflare WARP proxy verified and active!")
+                else:
+                    print("WARP tunnel blocked on this runner — using direct connection.")
+                    WARP_PROXY = None
                 break
     except Exception as e:
-        print(f"WARP proxy setup skipped: {str(e)[:120]}")
+        print(f"WARP proxy skipped: {str(e)[:120]}")
+        WARP_PROXY = None
 
 
 def http_get(url, params=None, headers=None, timeout=25, use_proxy=False):
@@ -417,6 +441,7 @@ def get_popular_long_videos_from_channel():
                 "playlistend": CHANNEL_SCAN_LIMIT,
                 "quiet": True,
                 "no_warnings": True,
+                "socket_timeout": 15,
             }
             if _TEMP_COOKIE_PATH and os.path.exists(_TEMP_COOKIE_PATH):
                 ydl_opts["cookiefile"] = _TEMP_COOKIE_PATH
@@ -514,9 +539,141 @@ def is_valid_video(path):
     return media_duration(path) > 2.0
 
 
+def stream_download(url, dest, headers=None):
+    if not headers:
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            )
+        }
+    _cleanup_partial(dest)
+    curl_cmd = [
+        "curl", "-L", "-sS", "--max-time", "300",
+        "-A", headers.get("User-Agent", "Mozilla/5.0"),
+    ]
+    if headers.get("Referer"):
+        curl_cmd += ["-e", headers["Referer"]]
+    curl_cmd += ["-o", dest, url]
+    run(curl_cmd, timeout=320)
+
+
 # ==================================================================
-# Video Download (720p MP4 with Cloud Bypass + Duration Safety Check)
+# Video Download (Direct yt-dlp -> Web API -> pytubefix -> RapidAPI)
 # ==================================================================
+
+def download_via_web_api(vid, dest):
+    print(f"Trying Web API fallback (OceanSaver / SaveNow) for {vid}...")
+    yt_url = f"https://www.youtube.com/watch?v={vid}"
+    title = get_video_title_oembed(vid)
+
+    host_configs = [
+        ("https://p.oceansaver.in", "https://y2down.cc", "https://p.oceansaver.in/ajax/progress.php"),
+        ("https://p.savenow.to", "https://y2down.cc", "https://p.savenow.to/ajax/progress.php"),
+    ]
+    for host, ref_origin, default_prog_ep in host_configs:
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            ),
+            "Referer": f"{ref_origin}/",
+            "Origin": ref_origin,
+        }
+        for fmt in ["720", "480", "360"]:
+            try:
+                r = http_get(
+                    f"{host}/ajax/download.php",
+                    params={
+                        "copyright": "0",
+                        "format": fmt,
+                        "url": yt_url,
+                        "api": "dfcb6d76f2f6a9894gjkege8a4ab232222",
+                    },
+                    headers=headers,
+                    timeout=20,
+                )
+                if r.status_code != 200:
+                    continue
+                data = r.json()
+                if not data.get("success") or not data.get("id"):
+                    continue
+                job_id = data["id"]
+                title = data.get("title") or (data.get("info") or {}).get("title") or title
+                prog_url = data.get("progress_url") or f"{default_prog_ep}?id={job_id}"
+
+                download_url = None
+                for _ in range(40):
+                    time.sleep(2.5)
+                    try:
+                        pr = http_get(prog_url, headers=headers, timeout=15).json()
+                    except Exception:
+                        continue
+                    if pr.get("download_url") and (
+                        pr.get("progress") == 1000 or pr.get("success") in (1, True)
+                    ):
+                        download_url = pr["download_url"]
+                        break
+                    if str(pr.get("text", "")).lower() in ("error", "failed"):
+                        break
+
+                if not download_url:
+                    continue
+                if download_url.startswith("http://"):
+                    download_url = "https://" + download_url[7:]
+                stream_download(download_url, dest, headers=headers)
+                if is_valid_video(dest):
+                    print(f"Web API success ({host} {fmt}p)!")
+                    return title
+            except Exception as e:
+                print(f"{host} ({fmt}p) warning: {str(e)[:100]}")
+    raise Exception("Web API fallback failed.")
+
+
+def download_via_rapidapi(vid, dest):
+    if not RAPIDAPI_KEY:
+        raise Exception("RAPIDAPI_KEY not set.")
+    print(f"Trying RapidAPI stream fallback for {vid}...")
+    headers = {"x-rapidapi-key": RAPIDAPI_KEY, "x-rapidapi-host": RAPIDAPI_HOST}
+    title = get_video_title_oembed(vid)
+    for ep in ("/video/data", "/video/details"):
+        try:
+            r = requests.get(
+                f"https://{RAPIDAPI_HOST}{ep}", headers=headers, params={"video_id": vid}, timeout=20
+            )
+            if r.status_code != 200:
+                continue
+            data = r.json()
+            title = data.get("title") or title
+            urls = []
+
+            def _find(obj):
+                if isinstance(obj, dict):
+                    u = obj.get("url")
+                    mime = str(obj.get("mimeType") or obj.get("type") or "").lower()
+                    has_audio = obj.get("audioQuality") or ("mp4a" in mime)
+                    if u and isinstance(u, str) and u.startswith("http") and "video" in mime:
+                        urls.append((1 if has_audio else 0, u))
+                    for v in obj.values():
+                        _find(v)
+                elif isinstance(obj, list):
+                    for item in obj:
+                        _find(item)
+
+            _find(data)
+            urls.sort(key=lambda x: x[0], reverse=True)
+            for _, stream_url in urls[:3]:
+                try:
+                    stream_download(stream_url, dest)
+                    if is_valid_video(dest):
+                        print("RapidAPI direct stream success!")
+                        return title
+                except Exception:
+                    continue
+        except Exception as e:
+            print(f"RapidAPI ({ep}) warning: {str(e)[:100]}")
+    raise Exception("RapidAPI did not return a downloadable stream.")
+
 
 def download_video(vid, dest):
     ensure_cloud_bypass_env()
@@ -524,23 +681,20 @@ def download_video(vid, dest):
     url = f"https://www.youtube.com/watch?v={vid}"
     title = get_video_title_oembed(vid)
 
+    # 1. yt-dlp (DIRECT first, verified WARP proxy second if enabled)
     if HAS_YTDLP:
-        proxy_list = [WARP_PROXY, None] if WARP_PROXY else [None]
+        proxy_list = [None, WARP_PROXY] if WARP_PROXY else [None]
         client_strategies = [
             (["tv_downgraded", "web_embedded"], False, True),
             (["android_vr", "tv_downgraded"], False, True),
             (["mweb", "tv_downgraded"], True, False),
-            (["web_creator", "tv_downgraded"], True, False),
-            (None, True, False),
             (["ios"], False, True),
         ]
 
         for proxy_url in proxy_list:
             for client, use_cookies, skip_webpage in client_strategies:
                 _cleanup_partial(dest)
-                ext_args = {}
-                if client:
-                    ext_args["player_client"] = client
+                ext_args = {"player_client": client}
                 if skip_webpage:
                     ext_args["player_skip"] = ["webpage"]
 
@@ -554,17 +708,16 @@ def download_video(vid, dest):
                     "nocheckcertificate": True,
                     "geo_bypass": True,
                     "force_ipv4": True,
-                    "retries": 3,
-                    "fragment_retries": 3,
-                    "extractor_retries": 3,
-                    "socket_timeout": 30,
+                    "retries": 2,
+                    "fragment_retries": 2,
+                    "extractor_retries": 2,
+                    "socket_timeout": 15,
+                    "extractor_args": {"youtube": ext_args},
                 }
                 if proxy_url:
                     opts["proxy"] = proxy_url
                 if use_cookies and _TEMP_COOKIE_PATH and os.path.exists(_TEMP_COOKIE_PATH):
                     opts["cookiefile"] = _TEMP_COOKIE_PATH
-                if ext_args:
-                    opts["extractor_args"] = {"youtube": ext_args}
 
                 try:
                     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -586,15 +739,22 @@ def download_video(vid, dest):
                         print(f"yt-dlp success (client={client}, dur={dur:.0f}s)")
                         return (info or {}).get("title") or title
                 except Exception as e:
-                    print(f"yt-dlp ({client}, proxy={bool(proxy_url)}) failed: {str(e)[:140]}")
+                    print(f"yt-dlp ({client}) failed: {str(e)[:140]}")
 
+    # 2. Web API fallback (OceanSaver / SaveNow)
+    try:
+        _cleanup_partial(dest)
+        return download_via_web_api(vid, dest)
+    except Exception as e:
+        print(f"Web API fallback note: {e}")
+
+    # 3. pytubefix fallback
     try:
         from pytubefix import YouTube
-        proxies = {"http": WARP_PROXY, "https": WARP_PROXY} if WARP_PROXY else None
         for client in ["WEB", "ANDROID_VR", "MWEB", "IOS"]:
             try:
                 _cleanup_partial(dest)
-                yt = YouTube(url, client=client, proxies=proxies)
+                yt = YouTube(url, client=client)
                 stream = (
                     yt.streams.filter(progressive=True, file_extension="mp4")
                     .order_by("resolution")
@@ -607,11 +767,19 @@ def download_video(vid, dest):
                         filename=os.path.basename(dest),
                     )
                     if is_valid_video(dest):
+                        print(f"pytubefix success ({client})!")
                         return yt.title or title
             except Exception as e:
                 print(f"pytubefix ({client}) failed: {str(e)[:120]}")
     except ImportError:
         pass
+
+    # 4. RapidAPI fallback
+    try:
+        _cleanup_partial(dest)
+        return download_via_rapidapi(vid, dest)
+    except Exception as e:
+        print(f"RapidAPI fallback note: {e}")
 
     raise Exception(f"Failed to download video {vid}.")
 
@@ -702,11 +870,10 @@ def fetch_youtube_transcript(vid, wd):
                 "outtmpl": sub_tmpl,
                 "quiet": True,
                 "no_warnings": True,
+                "socket_timeout": 15,
             }
             if _TEMP_COOKIE_PATH and os.path.exists(_TEMP_COOKIE_PATH):
                 opts["cookiefile"] = _TEMP_COOKIE_PATH
-            if WARP_PROXY:
-                opts["proxy"] = WARP_PROXY
             with yt_dlp.YoutubeDL(opts) as ydl:
                 ydl.download([f"https://www.youtube.com/watch?v={vid}"])
             for sp in glob.glob(sub_tmpl + "*.vtt") + glob.glob(sub_tmpl + "*.srt"):
@@ -1364,7 +1531,6 @@ def upload_to_telegram(video_path, thumb_path, yt_title, yt_desc, vid):
 
     caption = f"🎬 {yt_title}\n\n{yt_desc[:750]}\n\nSource ID: {vid}"
 
-    # Method 1: Telethon MTProto (supports large long videos up to 2 GB!)
     if HAS_TELETHON and TELEGRAM_API_ID and TELEGRAM_API_HASH and (TELEGRAM_BOT_TOKEN or TELEGRAM_SESSION_STRING):
         print("Uploading video to Telegram via Telethon MTProto (supports up to 2 GB)...")
         target = _resolve_telegram_target(TELEGRAM_CHAT_ID)
@@ -1401,7 +1567,6 @@ def upload_to_telegram(video_path, thumb_path, yt_title, yt_desc, vid):
         print("Telegram MTProto upload complete!")
         return True
 
-    # Method 2: Standard Bot API fallback (only works for files <= 50 MB)
     if TELEGRAM_BOT_TOKEN:
         size_mb = os.path.getsize(video_path) / (1024 * 1024)
         if size_mb > 49.5:
@@ -1481,7 +1646,7 @@ def upload_to_youtube_v3(video_path, thumb_path, yt_title, yt_desc, yt_tags):
             ).execute()
             print("Custom YouTube thumbnail set!")
         except Exception as te:
-            print(f"Thumbnail set note (channel verification may be required): {str(te)[:120]}")
+            print(f"Thumbnail set note: {str(te)[:120]}")
 
     return uploaded_id
 
@@ -1518,8 +1683,7 @@ def process(vid, skip_upload=False):
 
         if not sent_tg and not sent_yt:
             raise Exception(
-                "No upload destination configured! Set Telegram secrets (TELEGRAM_API_ID, TELEGRAM_API_HASH, "
-                "TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID) and/or YouTube Data API v3 secrets (YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN)."
+                "No upload destination configured! Set Telegram secrets and/or YouTube Data API v3 secrets."
             )
 
 
