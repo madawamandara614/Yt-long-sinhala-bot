@@ -136,20 +136,24 @@ MAX_TRIES = int(os.getenv("MAX_TRIES", "3"))
 VIDEO_MODE = os.getenv("VIDEO_MODE", "landscape").strip().lower()
 SPEED = float(os.getenv("VIDEO_SPEED", "1.02"))
 
-# Sinhala Male Spooky Voice Settings (Microsoft Edge Neural TTS — 100% Free, No API Key)
+# Natural Deep Sinhala Male Voice (Edge-TTS si-LK-SameeraNeural — Natural & Human-like)
+# NOTE: Gentle pitch (-4Hz) and rate (-2%) avoid robotic distortion while sounding deep & suspenseful
 VOICE = os.getenv("TTS_VOICE", "si-LK-SameeraNeural").strip()
-VOICE_PITCH = os.getenv("TTS_PITCH", "-10Hz").strip()
-VOICE_RATE = os.getenv("TTS_RATE", "-5%").strip()
+VOICE_PITCH = os.getenv("TTS_PITCH", "-4Hz").strip()
+VOICE_RATE = os.getenv("TTS_RATE", "-2%").strip()
 SPOOKY_AUDIO_FX = os.getenv("SPOOKY_AUDIO_FX", "true").lower() == "true"
 ADD_DARK_AMBIENCE = os.getenv("ADD_DARK_AMBIENCE", "true").lower() == "true"
 
+# Target Sinhala narration density (~2.25 Sinhala words per second at natural storytelling pace)
+WORDS_PER_SECOND = float(os.getenv("WORDS_PER_SECOND", "2.25"))
+
 INTRO_TEXT = os.getenv(
     "INTRO_TEXT",
-    "අඳුරු රහස් ලෝකයට ඔබව සාදරයෙන් පිළිගන්නවා. මේ භයානක කතාව අවසානය තෙක්ම බලන්න.",
+    "අද අපි කතා කරන්න යන්නේ හිතාගන්නවත් බැරි, හරිම අභිරහස් සහ භයානක සිදුවීමක් ගැන. කතාව අවසානය වෙනකම්ම අහගෙන ඉන්න.",
 )
 OUTRO_TEXT = os.getenv(
     "OUTRO_TEXT",
-    "මෙවැනි තවත් භයානක හා අභිරහස් කතා බලන්න අපේ යූටියුබ් චැනලය සබ්ස්ක්‍රයිබ් කරන්න අමතක කරන්න එපා.",
+    "ඉතින් මේ අභිරහස් කතාව ගැන ඔයාලට මොකද හිතෙන්නේ? තවත් මේ වගේ භයානක කතා අහන්න අපිව සබ්ස්ක්‍රයිබ් කරලා එකතු වෙන්න.",
 )
 
 BRAND_WATERMARK = os.getenv("BRAND_WATERMARK", "").strip()
@@ -208,7 +212,7 @@ def prepare_cookies_file(wd=None):
 
 
 # ==================================================================
-# Helpers & Verified Proxy Setup (Never Hangs on Dead SOCKS5!)
+# Helpers & Verified Proxy Setup
 # ==================================================================
 
 def _is_port_open(host, port):
@@ -220,7 +224,6 @@ def _is_port_open(host, port):
 
 
 def _verify_proxy_works(proxy_url):
-    """Verify the proxy can actually reach YouTube within 6s so we never stall on a dead tunnel."""
     try:
         r = requests.get(
             "https://www.youtube.com/generate_204",
@@ -233,11 +236,6 @@ def _verify_proxy_works(proxy_url):
 
 
 def ensure_cloud_bypass_env():
-    """
-    Optional Cloudflare WARP proxy setup (disabled by default on GitHub Actions because
-    Azure VMs block WireGuard UDP and cause SocksHTTPSConnection timeouts).
-    Only activates if ENABLE_WARP_PROXY=true AND the tunnel passes a live connectivity check.
-    """
     global WARP_PROXY, _CLOUD_ENV_READY
     if _CLOUD_ENV_READY:
         return
@@ -312,7 +310,6 @@ def ensure_cloud_bypass_env():
                     WARP_PROXY = candidate
                     print("Cloudflare WARP proxy verified and active!")
                 else:
-                    print("WARP tunnel blocked on this runner — using direct connection.")
                     WARP_PROXY = None
                 break
     except Exception as e:
@@ -356,13 +353,13 @@ def media_duration(path):
         return 0.0
 
 
-def silent_audio(path, seconds=3.0):
-    sec = max(float(seconds), 0.5)
+def silent_audio(path, seconds=0.4):
+    sec = max(float(seconds), 0.1)
     run(
         [
             "ffmpeg", "-y", "-f", "lavfi",
             "-i", f"anullsrc=r=44100:cl=stereo:d={sec:.2f}",
-            "-c:a", "libmp3lame", "-q:a", "4", path,
+            "-c:a", "libmp3lame", "-b:a", "128k", path,
         ],
         timeout=60,
     )
@@ -681,7 +678,6 @@ def download_video(vid, dest):
     url = f"https://www.youtube.com/watch?v={vid}"
     title = get_video_title_oembed(vid)
 
-    # 1. yt-dlp (DIRECT first, verified WARP proxy second if enabled)
     if HAS_YTDLP:
         proxy_list = [None, WARP_PROXY] if WARP_PROXY else [None]
         client_strategies = [
@@ -741,14 +737,12 @@ def download_video(vid, dest):
                 except Exception as e:
                     print(f"yt-dlp ({client}) failed: {str(e)[:140]}")
 
-    # 2. Web API fallback (OceanSaver / SaveNow)
     try:
         _cleanup_partial(dest)
         return download_via_web_api(vid, dest)
     except Exception as e:
         print(f"Web API fallback note: {e}")
 
-    # 3. pytubefix fallback
     try:
         from pytubefix import YouTube
         for client in ["WEB", "ANDROID_VR", "MWEB", "IOS"]:
@@ -774,7 +768,6 @@ def download_video(vid, dest):
     except ImportError:
         pass
 
-    # 4. RapidAPI fallback
     try:
         _cleanup_partial(dest)
         return download_via_rapidapi(vid, dest)
@@ -947,10 +940,10 @@ def transcribe_long_audio_groq(video_path, wd):
 
 
 # ==================================================================
-# AI Script Writer: Gemini API (Primary, Free Tier + Key Rotation) -> Groq Fallback
+# AI Storyteller: Gemini API (Primary) -> Groq Fallback
 # ==================================================================
 
-def gemini_generate(system_prompt, user_prompt, max_tokens=2048, temperature=0.75):
+def gemini_generate(system_prompt, user_prompt, max_tokens=4096, temperature=0.82):
     global _GEMINI_KEY_IDX
     if not GEMINI_API_KEYS:
         raise Exception("GEMINI_API_KEY is not set.")
@@ -974,11 +967,11 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=2048, temperature=0.7
                 },
             }
             try:
-                r = requests.post(endpoint, json=payload, timeout=90)
+                r = requests.post(endpoint, json=payload, timeout=120)
                 if r.status_code == 429:
                     last_err = f"{model} rate-limited (429)"
                     _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
-                    time.sleep(1.5)
+                    time.sleep(2.0)
                     continue
                 if r.status_code != 200:
                     last_err = f"{model} HTTP {r.status_code}: {r.text[:180]}"
@@ -997,7 +990,7 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=2048, temperature=0.7
     raise Exception(f"All Gemini models/keys failed: {last_err}")
 
 
-def groq_chat(system_prompt, user_prompt, max_tokens=1500):
+def groq_chat(system_prompt, user_prompt, max_tokens=3000):
     if not GROQ_API_KEY:
         raise Exception("GROQ_API_KEY is not set.")
 
@@ -1016,10 +1009,10 @@ def groq_chat(system_prompt, user_prompt, max_tokens=1500):
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
-                "temperature": 0.75,
+                "temperature": 0.8,
                 "max_tokens": max_tokens,
             }
-            r = requests.post(url, headers=headers, json=payload, timeout=60)
+            r = requests.post(url, headers=headers, json=payload, timeout=90)
             if r.status_code != 200:
                 last_err = f"{model_name} HTTP {r.status_code}: {r.text[:160]}"
                 continue
@@ -1032,153 +1025,220 @@ def groq_chat(system_prompt, user_prompt, max_tokens=1500):
     raise Exception(f"All Groq models failed: {last_err}")
 
 
-def ai_generate(system_prompt, user_prompt, max_tokens=2048):
+def ai_generate(system_prompt, user_prompt, max_tokens=4096):
     if GEMINI_API_KEYS:
         try:
             return gemini_generate(system_prompt, user_prompt, max_tokens=max_tokens)
         except Exception as e:
             print(f"Gemini warning ({str(e)[:120]}), trying Groq fallback...")
     if GROQ_API_KEY:
-        return groq_chat(system_prompt, user_prompt, max_tokens=max_tokens)
+        return groq_chat(system_prompt, user_prompt, max_tokens=min(max_tokens, 3200))
     raise Exception("Neither GEMINI_API_KEY nor GROQ_API_KEY is configured.")
 
 
-def group_segments_into_beats(segments, beat_seconds=45.0):
+# ==================================================================
+# Continuous Natural Sinhala Horror Storytelling Engine (NO Choppy Gaps!)
+# ==================================================================
+
+def _clean_narration_text(text):
+    """Strip markdown, brackets, labels, emojis so Edge-TTS reads pure human Sinhala."""
+    t = re.sub(r"\[[^\]]*\]", "", text or "")
+    t = re.sub(r"\([^)]*\)", "", t)
+    t = re.sub(r"[*_#`~<>|]", "", t)
+    t = re.sub(r"^(?:Part|Chapter|කොටස)\s*\d+[:.\-\s]*", "", t, flags=re.IGNORECASE | re.MULTILINE)
+    t = re.sub(r"\n{3,}", "\n\n", t)
+    return t.strip()
+
+
+def group_segments_into_chapters(segments, total_video_sec, chapter_sec=210.0):
+    """
+    Split the full transcript into 3 to 5 large continuous story chapters (~3.5 min each)
+    so Gemini writes a rich, deeply connected Sinhala horror story with zero abrupt cuts.
+    """
     if not segments:
-        return []
-    beats = []
-    curr_start = float(segments[0]["start"]) / SPEED
-    curr_end = float(segments[0]["end"]) / SPEED
-    curr_texts = []
+        return [
+            {
+                "index": 0,
+                "start": 0.0,
+                "end": max(total_video_sec, 10.0),
+                "duration": max(total_video_sec, 10.0),
+                "text": "",
+            }
+        ]
+
+    num_chapters = max(1, min(6, int(round(total_video_sec / chapter_sec)) or 1))
+    span = max(total_video_sec / num_chapters, 30.0)
+    chapters = [
+        {"index": i, "start": i * span, "end": min((i + 1) * span, total_video_sec), "texts": []}
+        for i in range(num_chapters)
+    ]
 
     for seg in segments:
-        s_start = float(seg["start"]) / SPEED
-        s_end = float(seg["end"]) / SPEED
+        s_start = float(seg.get("start", 0.0)) / SPEED
         txt = (seg.get("text") or "").strip()
         if not txt:
             continue
-        if curr_texts and (s_end - curr_start) >= beat_seconds:
-            beats.append(
-                {
-                    "start": curr_start,
-                    "end": curr_end,
-                    "duration": max(curr_end - curr_start, 4.0),
-                    "text": " ".join(curr_texts),
-                }
-            )
-            curr_start = s_start
-            curr_texts = []
-        curr_texts.append(txt)
-        curr_end = max(curr_end, s_end)
+        idx = min(num_chapters - 1, max(0, int(s_start // span)))
+        chapters[idx]["texts"].append(txt)
 
-    if curr_texts:
-        beats.append(
+    result = []
+    for ch in chapters:
+        dur = max(ch["end"] - ch["start"], 15.0)
+        result.append(
             {
-                "start": curr_start,
-                "end": curr_end,
-                "duration": max(curr_end - curr_start, 4.0),
-                "text": " ".join(curr_texts),
+                "index": ch["index"],
+                "start": ch["start"],
+                "end": ch["end"],
+                "duration": dur,
+                "text": " ".join(ch["texts"]).strip(),
             }
         )
-    return beats
+    return result
 
 
-def rewrite_beats_to_sinhala_horror(beats, title):
+def write_continuous_sinhala_story(chapters, title):
+    """
+    Write one seamless, natural, human-like spoken Sinhala horror narration across all chapters.
+    Passes the ending of each chapter into the next chapter so the story flows without breaks,
+    and expands any chapter that comes back too short so there are zero silent gaps!
+    """
     system_prompt = (
-        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය භයානක හා අභිරහස් (Horror / SCP Mystery) කතා කියන කථිකයෙකි. "
-        "ඔබට ලැබෙන ඉංග්‍රීසි වීඩියෝ ස්ක්‍රිප්ට් කොටස් (JSON array) ඉතා ස්වභාවික, කුතුහලය දනවන, "
-        "ටිකක් බය හිතෙන සිංහල කථන ශෛලියෙන් (Spoken Sinhala horror narration) නැවත ලියන්න.\n"
-        "වැදගත් නීති:\n"
-        "1. සෑම කොටසකම 'target_words' ගණනට ඉතා ආසන්නව සිංහල වචන ගණන තබා ගන්න (වීඩියෝවේ වේලාවට ගැළපීමට).\n"
-        "2. වචනෙන් වචන පරිවර්තනය නොකර, රසවත් හා භීතිය දනවන කතන්දර රටාවකින් ලියන්න.\n"
-        "3. මුල් වීඩියෝවේ ඇති Patreon, sponsor, subscribe, Dr. Bob merch වැනි ප්‍රචාරණ කොටස් ඉවත් කර "
-        "ඒ වෙනුවට අභිරහස් කතාවට ගැළපෙන සිංහල වාක්‍යයක් දමන්න.\n"
-        "4. ඉමෝජි, තරු ලකුණු (*), වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා — "
-        "කටහඬින් කෙලින්ම කියවිය හැකි පිරිසිදු සිංහල පෙළ පමණක් ලියන්න.\n"
-        "5. පිළිතුර අනිවාර්යයෙන්ම වලංගු JSON array එකක් ලෙස පමණක් දෙන්න: "
-        '[{"id": 0, "sinhala": "..."}, ...]'
+        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය යූටියුබ් භයානක හා අභිරහස් කතා (Horror / SCP Mystery Storytelling) "
+        "කියන දක්ෂ කථිකයෙකි. ඔබේ කටහඬින් මිනිසෙක් ස්වභාවිකව කතාවක් කියන ආකාරයටම මෙම ස්ක්‍රිප්ට් එක ලියන්න.\n\n"
+        "ඉතා වැදගත් නීති:\n"
+        "1. 100% ස්වභාවික කථන සිංහල (Spoken Sinhala) භාවිතා කරන්න. පොත්වල තියෙන වගේ නීරස වචන "
+        "('වන්නේය', 'කළේය', 'සිදුවූයේය', 'ගමන් කළේය') කිසිසේත්ම භාවිතා කරන්න එපා. ඒ වෙනුවට "
+        "'වුණා', 'කළා', 'තිබුණා', 'හැබැයි ඊට පස්සේ...', 'ඔයාලා හිතනවද...', 'ඇත්තටම එතන වුණේ...' වගේ "
+        "ඇත්තම මනුස්සයෙක් කතාවක් කියන රටාවෙන් ලියන්න.\n"
+        "2. කතාව කැඩෙන්නේ නැතුව එක දිගටම කුතුහලය, භීතිය සහ සිදුවීම් විස්තරාත්මකව ගලාගෙන යන්න ලියන්න.\n"
+        "3. ඉල්ලා ඇති වචන ගණන (target words) අනිවාර්යයෙන්ම සම්පූර්ණ කරන්න — කෙටි කරන්න එපා! "
+        "සිදුවීම්, පරිසරයේ අඳුරු බව, චරිතවල බිය සහ කුතුහලය රසවත්ව විස්තර කරන්න.\n"
+        "4. මුල් වීඩියෝවේ ඇති Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් සම්පූර්ණයෙන්ම ඉවත් කරන්න.\n"
+        "5. කටහඬින් කෙලින්ම කියවිය හැකි පිරිසිදු සිංහල ඡේද පමණක් ලියන්න. ඉමෝජි, තරු ලකුණු (*), "
+        "මාතෘකා (Part 1 වැනි), හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා.\n"
+        "6. ස්වභාවිකව හුස්ම ගන්න තැන්වලට කොමා (,) සහ තිත් (.) නිවැරදිව යොදන්න."
     )
 
-    batch_size = 4
-    sinhala_map = {}
+    total_chapters = len(chapters)
+    prev_tail = ""
+    story_chapters = []
 
-    for start_idx in range(0, len(beats), batch_size):
-        batch = beats[start_idx : start_idx + batch_size]
-        req_items = []
-        for offset, b in enumerate(batch):
-            idx = start_idx + offset
-            target_words = max(10, int(b["duration"] * 1.9))
-            req_items.append(
-                {
-                    "id": idx,
-                    "duration_sec": round(b["duration"], 1),
-                    "target_words": target_words,
-                    "english_transcript": b["text"][:1800],
-                }
+    for idx, ch in enumerate(chapters):
+        target_words = max(40, int(ch["duration"] * WORDS_PER_SECOND))
+        min_words = int(target_words * 0.78)
+        part_num = idx + 1
+
+        if part_num == 1:
+            flow_note = "මෙය කතාවේ ආරම්භයයි. ප්‍රේක්ෂකයා ඇද බැඳ ගන්නා ලෙස කතාව කෙලින්ම පටන් ගන්න."
+        elif part_num == total_chapters:
+            flow_note = (
+                f"පෙර කොටස අවසන් වූයේ මෙසේය: \"{prev_tail}\"\n"
+                "එතැනින්ම කතාව කැඩෙන්නේ නැතුව දිගටම ගෙනගොස්, කතාවට තියුණු, හිතේ රැඳෙන අවසානයක් දෙන්න."
             )
+        else:
+            flow_note = (
+                f"පෙර කොටස අවසන් වූයේ මෙසේය: \"{prev_tail}\"\n"
+                "කිසිම බාධාවක් හෝ නැවත හැඳින්වීමක් නැතුව එතැනින්ම කතාව දිගටම ගලාගෙන යන්න ලියන්න."
+            )
+
+        src_text = ch["text"][:9000] if ch["text"] else f"Tell a detailed, eerie Sinhala horror story based on: {title}"
 
         user_prompt = (
             f"Video Title: {title}\n"
-            f"Rewrite these sequential story beats into spooky spoken Sinhala narration. "
-            f"Return ONLY valid JSON array.\n\n"
-            f"{json.dumps(req_items, ensure_ascii=False)}"
+            f"Story Part: {part_num} of {total_chapters}\n"
+            f"Required Length: AT LEAST {min_words} to {target_words} Sinhala words (about {int(ch['duration'])} seconds of continuous narration).\n"
+            f"{flow_note}\n\n"
+            f"Original English Transcript for this section:\n{src_text}\n\n"
+            "Write ONLY the continuous spoken Sinhala story paragraphs for this section:"
         )
 
         try:
-            raw = ai_generate(system_prompt, user_prompt, max_tokens=3000)
-            m = re.search(r"\[.*\]", raw, flags=re.DOTALL)
-            parsed = json.loads(m.group(0) if m else raw)
-            for obj in parsed:
-                if isinstance(obj, dict) and "id" in obj and obj.get("sinhala"):
-                    cleaned = re.sub(r"[*_#`\[\]()]", "", str(obj["sinhala"])).strip()
-                    sinhala_map[int(obj["id"])] = cleaned
-            print(f"Rewrote Sinhala horror script beats {start_idx + 1}-{start_idx + len(batch)}/{len(beats)}.")
-            time.sleep(1.0)
+            script = _clean_narration_text(ai_generate(system_prompt, user_prompt, max_tokens=4096))
         except Exception as e:
-            print(f"Batch {start_idx} JSON script rewrite warning: {str(e)[:140]}")
-            for offset, b in enumerate(batch):
-                idx = start_idx + offset
-                target_words = max(10, int(b["duration"] * 1.9))
-                try:
-                    single = ai_generate(
-                        "Rewrite the given English horror transcript into spooky, natural spoken Sinhala "
-                        f"in about {target_words} words. Output ONLY clean Sinhala narration text with no symbols.",
-                        b["text"][:1500],
-                        max_tokens=600,
-                    )
-                    sinhala_map[idx] = re.sub(r"[*_#`\[\]()]", "", single).strip()
-                except Exception:
-                    sinhala_map[idx] = "මෙම අභිරහස් සිදුවීම තවදුරටත් භයානක අතට හැරෙමින් තිබුණා."
+            print(f"Story chapter {part_num} warning: {str(e)[:120]}")
+            script = ""
 
-    for idx, b in enumerate(beats):
-        b["sinhala"] = sinhala_map.get(
-            idx, "මේ අඳුරු අභිරහස තුළ සැඟවුණු භයානක සත්‍යය දැන් එළිවෙමින් තිබෙනවා."
-        )
-    return beats
+        # If script came back too short (< 72% of target), ask AI to expand smoothly so voice never stops early
+        word_count = len(script.split())
+        if script and word_count < int(target_words * 0.72) and target_words >= 80:
+            print(f"Chapter {part_num} had {word_count}/{target_words} words — expanding for fuller flow...")
+            try:
+                expand_prompt = (
+                    f"පහත සිංහල කතා කොටස දැනට වචන {word_count} ක් පමණයි. මෙය වීඩියෝවේ වේලාවට ගැළපෙන්න "
+                    f"වචන {target_words} ක් පමණ වෙනකම් තවත් රසවත්ව, භයානක පරිසර විස්තර සහ සිදුවීම් එකතු කර "
+                    "එක දිගට ගලාගෙන යන ස්වභාවික කථන සිංහලෙන් සම්පූර්ණ කර නැවත ලියන්න.\n\n"
+                    f"Source details:\n{src_text[:5000]}\n\nCurrent draft:\n{script}"
+                )
+                expanded = _clean_narration_text(ai_generate(system_prompt, expand_prompt, max_tokens=4096))
+                if len(expanded.split()) > word_count:
+                    script = expanded
+                    word_count = len(script.split())
+            except Exception as e:
+                print(f"Chapter {part_num} expansion skipped: {str(e)[:100]}")
+
+        if not script:
+            script = (
+                "මේ අඳුරු අභිරහස ඇතුළේ තවත් භයානක දේවල් සිද්ධ වෙමින් තිබුණා. "
+                "එතැන හිටපු කාටවත් හිතාගන්න බැරි විදියට හැමදේම වෙනස් වෙන්න පටන් ගත්තා."
+            )
+
+        print(f" - Chapter {part_num}/{total_chapters} written: {len(script.split())} Sinhala words (target ~{target_words}).")
+        story_chapters.append(script)
+
+        # Save last 2 sentences for seamless continuity into next chapter
+        sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", script) if s.strip()]
+        prev_tail = " ".join(sents[-2:])[-350:] if sents else script[-250:]
+        time.sleep(1.0)
+
+    return story_chapters
+
+
+def _split_into_tts_paragraphs(text, max_chars=550):
+    """
+    Split a chapter into natural 2-3 sentence paragraphs (~15-25s each) so Edge-TTS
+    speaks with smooth human intonation and never cuts mid-sentence.
+    """
+    raw_paras = [p.strip() for p in re.split(r"\n+", text) if p.strip()]
+    chunks = []
+    for p in raw_paras:
+        if len(p) <= max_chars:
+            chunks.append(p)
+        else:
+            sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", p) if s.strip()]
+            buf = ""
+            for s in sents:
+                if buf and (len(buf) + len(s) + 1) > max_chars:
+                    chunks.append(buf.strip())
+                    buf = s
+                else:
+                    buf = (buf + " " + s).strip() if buf else s
+            if buf:
+                chunks.append(buf.strip())
+    return chunks
 
 
 # ==================================================================
-# Sinhala Male Spooky TTS (Edge-TTS si-LK-SameeraNeural + Horror Audio FX)
+# Natural Deep Sinhala Male TTS (Edge-TTS si-LK-SameeraNeural + Warm Studio Mastering)
 # ==================================================================
 
-def make_spooky_sinhala_tts(text, out_path, max_duration_sec=None):
+def make_natural_sinhala_tts(text, out_path):
     clean_text = (text or "").strip()
     if not clean_text:
-        silent_audio(out_path, 1.5)
+        silent_audio(out_path, 0.35)
         return
 
     raw_tts = out_path + "_raw.mp3"
     generated = False
 
     if HAS_EDGE_TTS:
-        for retry in range(2):
+        for retry in range(3):
             try:
                 async def _go():
                     await asyncio.wait_for(
                         edge_tts.Communicate(
                             clean_text, VOICE, rate=VOICE_RATE, pitch=VOICE_PITCH
                         ).save(raw_tts),
-                        timeout=60,
+                        timeout=75,
                     )
                 asyncio.run(_go())
                 if os.path.exists(raw_tts) and os.path.getsize(raw_tts) > 200:
@@ -1195,7 +1255,7 @@ def make_spooky_sinhala_tts(text, out_path, max_duration_sec=None):
             run(
                 [
                     "ffmpeg", "-y", "-i", gtts_raw,
-                    "-filter:a", "asetrate=24000*0.86,atempo=1.08,aresample=44100",
+                    "-filter:a", "asetrate=24000*0.92,atempo=1.06,aresample=44100",
                     "-ac", "2", raw_tts,
                 ],
                 timeout=120,
@@ -1207,27 +1267,19 @@ def make_spooky_sinhala_tts(text, out_path, max_duration_sec=None):
             print(f"gTTS Sinhala fallback warning: {e}")
 
     if not generated:
-        silent_audio(out_path, 2.0)
+        silent_audio(out_path, 0.5)
         return
 
-    atempo_filter = ""
-    if max_duration_sec and max_duration_sec > 2.0:
-        actual_dur = media_duration(raw_tts)
-        if actual_dur > max_duration_sec:
-            ratio = min(actual_dur / max_duration_sec, 1.24)
-            if ratio > 1.03:
-                atempo_filter = f"atempo={ratio:.3f},"
-
+    # Warm, natural broadcast/horror storyteller EQ (NO harsh robotic metallic echo!)
     if SPOOKY_AUDIO_FX:
         afilter = (
-            f"{atempo_filter}"
             "aresample=44100,aformat=channel_layouts=stereo,"
-            "highpass=f=65,bass=g=4:f=110:w=0.6,"
-            "aecho=0.82:0.70:42|78:0.20|0.11,"
+            "highpass=f=70,lowshelf=g=3.5:f=130,"
+            "equalizer=f=3200:t=q:w=1.2:g=1.5,"
             "alimiter=limit=0.95"
         )
     else:
-        afilter = f"{atempo_filter}aresample=44100,aformat=channel_layouts=stereo,alimiter=limit=0.95"
+        afilter = "aresample=44100,aformat=channel_layouts=stereo,alimiter=limit=0.95"
 
     try:
         run(
@@ -1240,92 +1292,83 @@ def make_spooky_sinhala_tts(text, out_path, max_duration_sec=None):
 
 
 # ==================================================================
-# Synced Long-Video Voiceover Builder
+# Seamless Continuous Voiceover Builder (Zero Dead-Silence Gaps!)
 # ==================================================================
 
-def generate_synced_horror_voiceover(
-    vid, video_path, audio_out_path, wd, safe_start_ms, max_end_ms, title, out_dur
-):
+def generate_continuous_horror_voiceover(vid, video_path, audio_out_path, wd, title, target_dur):
     segments = fetch_youtube_transcript(vid, wd)
     if not segments:
         segments = transcribe_long_audio_groq(video_path, wd)
 
-    if segments:
-        beats = group_segments_into_beats(segments, beat_seconds=45.0)
-    else:
-        print("No transcript/speech found; generating short Sinhala horror narration from title...")
-        beats = [
-            {
-                "start": safe_start_ms / 1000.0,
-                "end": min(out_dur - 2.0, (safe_start_ms / 1000.0) + 25.0),
-                "duration": 25.0,
-                "text": f"Introduce the terrifying SCP mystery titled '{title}' in an eerie, suspenseful way.",
-            }
-        ]
+    chapters = group_segments_into_chapters(segments, target_dur, chapter_sec=210.0)
+    print(f"Story divided into {len(chapters)} continuous chapters for {target_dur:.0f}s video. Writing Sinhala script...")
+    story_chapters = write_continuous_sinhala_story(chapters, title)
 
-    print(f"Video grouped into {len(beats)} narrative beats. Writing Sinhala horror script...")
-    beats = rewrite_beats_to_sinhala_horror(beats, title)
+    # Tiny natural human breath pauses (0.30s between paragraphs, 0.55s between chapters)
+    short_pause = os.path.join(wd, "pause_short.mp3")
+    chap_pause = os.path.join(wd, "pause_chap.mp3")
+    silent_audio(short_pause, 0.30)
+    silent_audio(chap_pause, 0.55)
 
-    print("Synthesizing Sinhala male horror voiceover (si-LK-SameeraNeural)...")
-    placed_chunks = []
-    last_end_ms = safe_start_ms
+    concat_files = []
+    part_idx = 0
 
-    for i, b in enumerate(beats):
-        orig_start_ms = int(b["start"] * 1000)
-        actual_delay = max(orig_start_ms, last_end_ms + 150)
-        if max_end_ms and actual_delay >= (max_end_ms - 800):
-            break
+    print("Synthesizing continuous natural Sinhala narration (si-LK-SameeraNeural)...")
+    for c_idx, ch_text in enumerate(story_chapters):
+        paras = _split_into_tts_paragraphs(ch_text, max_chars=550)
+        for p_idx, p_text in enumerate(paras):
+            part_path = os.path.join(wd, f"story_part_{part_idx:03d}.mp3")
+            make_natural_sinhala_tts(p_text, part_path)
+            if os.path.exists(part_path) and media_duration(part_path) > 0.2:
+                concat_files.append(part_path)
+                if p_idx < len(paras) - 1:
+                    concat_files.append(short_pause)
+            part_idx += 1
+        if c_idx < len(story_chapters) - 1 and concat_files:
+            concat_files.append(chap_pause)
+        print(f" - Chapter {c_idx + 1}/{len(story_chapters)} voiced ({len(paras)} smooth paragraphs).")
 
-        next_beat_start_ms = (
-            int(beats[i + 1]["start"] * 1000) if (i + 1) < len(beats) else max_end_ms
-        )
-        slot_sec = max(((next_beat_start_ms or int(out_dur * 1000)) - actual_delay) / 1000.0, 3.0)
-
-        chunk_path = os.path.join(wd, f"beat_{i}.mp3")
-        try:
-            make_spooky_sinhala_tts(b["sinhala"], chunk_path, max_duration_sec=slot_sec)
-            c_dur = int(media_duration(chunk_path) * 1000)
-            if c_dur <= 0:
-                continue
-            placed_chunks.append({"path": chunk_path, "delay": actual_delay})
-            last_end_ms = actual_delay + c_dur
-            print(f" - Beat {i + 1}/{len(beats)} ready at {actual_delay / 1000:.1f}s ({c_dur / 1000:.1f}s)")
-        except Exception as e:
-            print(f"TTS error on beat {i + 1}: {e}")
-
-    if not placed_chunks:
-        silent_audio(audio_out_path, seconds=max(out_dur, 5.0))
+    if not concat_files:
+        silent_audio(audio_out_path, max(target_dur, 3.0))
         return
 
-    print("Compositing synced Sinhala voiceover track...")
-    cmd = ["ffmpeg", "-y"]
-    for p in placed_chunks:
-        cmd.extend(["-i", p["path"]])
+    # Concatenate seamlessly end-to-end with zero dead gaps
+    concat_list = os.path.join(wd, "concat_voice.txt")
+    with open(concat_list, "w", encoding="utf-8") as cf:
+        for fp in concat_files:
+            safe_fp = fp.replace("'", "'\\''")
+            cf.write(f"file '{safe_fp}'\n")
 
-    if len(placed_chunks) == 1:
-        dly = placed_chunks[0]["delay"]
-        fc = f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.35,adelay={dly}|{dly}[aout]"
-    else:
-        fc_lines = []
-        mix_inputs = ""
-        for idx, p in enumerate(placed_chunks):
-            dly = p["delay"]
-            fc_lines.append(
-                f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.35,adelay={dly}|{dly}[a{idx}]"
+    raw_full = os.path.join(wd, "story_full_raw.mp3")
+    run(
+        [
+            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_list,
+            "-c:a", "libmp3lame", "-b:a", "128k", raw_full,
+        ],
+        timeout=900,
+    )
+
+    # Gentle global tempo fit so narration runs parallel to the entire video smoothly
+    actual_dur = media_duration(raw_full)
+    print(f"Continuous voiceover built: {actual_dur:.1f}s vs target video slot {target_dur:.1f}s.")
+
+    if actual_dur > 5.0 and target_dur > 5.0:
+        ratio = actual_dur / target_dur
+        # Clamp tempo strictly to [0.92, 1.14] so voice always stays 100% natural and human
+        if ratio > 1.03 or ratio < 0.96:
+            clamped = max(0.92, min(1.14, ratio))
+            print(f"Applying gentle global pace fit (atempo={clamped:.3f})...")
+            run(
+                [
+                    "ffmpeg", "-y", "-i", raw_full,
+                    "-filter:a", f"atempo={clamped:.3f},aresample=44100,aformat=channel_layouts=stereo",
+                    "-c:a", "libmp3lame", "-b:a", "128k", audio_out_path,
+                ],
+                timeout=600,
             )
-            mix_inputs += f"[a{idx}]"
-        fc_lines.append(
-            f"{mix_inputs}amix=inputs={len(placed_chunks)}:duration=longest:"
-            "dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]"
-        )
-        fc = ";".join(fc_lines)
+            return
 
-    fc_file = os.path.join(wd, "voice_mix.filter")
-    with open(fc_file, "w", encoding="utf-8") as f:
-        f.write(fc)
-
-    cmd.extend(["-filter_complex_script", fc_file, "-map", "[aout]", "-c:a", "libmp3lame", "-b:a", "128k", audio_out_path])
-    run(cmd, timeout=900)
+    shutil.copy2(raw_full, audio_out_path)
 
 
 # ==================================================================
@@ -1394,7 +1437,7 @@ def make_watermark_overlay(path, w, h):
 
 
 def final_edit(vid, video, out, wd, title="SCP Horror Story"):
-    print(f"Editing video ({VIDEO_MODE} mode, dark horror grade, synced Sinhala voice)...")
+    print(f"Editing video ({VIDEO_MODE} mode, dark horror grade, continuous Sinhala storytelling)...")
 
     dur = media_duration(video)
     if dur <= 0:
@@ -1403,25 +1446,32 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
 
     t_intro = os.path.join(wd, "intro.mp3")
     t_outro = os.path.join(wd, "outro.mp3")
-    make_spooky_sinhala_tts(INTRO_TEXT, t_intro)
-    make_spooky_sinhala_tts(OUTRO_TEXT, t_outro)
+    make_natural_sinhala_tts(INTRO_TEXT, t_intro)
+    make_natural_sinhala_tts(OUTRO_TEXT, t_outro)
 
-    intro_ms = 400
-    intro_dur_ms = int(media_duration(t_intro) * 1000)
-    safe_main_start = intro_ms + intro_dur_ms + 300
-
+    intro_dur = media_duration(t_intro)
     outro_dur = media_duration(t_outro)
-    outro_start = out_dur - outro_dur - 0.5
-    use_outro = outro_start > (safe_main_start / 1000.0) + 1.0
-    outro_ms = int(max(outro_start, 0) * 1000)
+    use_outro = out_dur > (intro_dur + outro_dur + 4.0)
 
+    story_slot_sec = max(out_dur - intro_dur - (outro_dur if use_outro else 0.0) - 1.2, 4.0)
     t_main = os.path.join(wd, "main_voice.mp3")
-    generate_synced_horror_voiceover(
-        vid, video, t_main, wd,
-        safe_main_start,
-        max_end_ms=(outro_ms if use_outro else int(out_dur * 1000)),
-        title=title,
-        out_dur=out_dur,
+    generate_continuous_horror_voiceover(vid, video, t_main, wd, title=title, target_dur=story_slot_sec)
+
+    # Concatenate Intro -> Continuous Story -> Outro into one uninterrupted narration track
+    pause_gap = os.path.join(wd, "gap_intro.mp3")
+    silent_audio(pause_gap, 0.45)
+
+    full_narration = os.path.join(wd, "full_narration.mp3")
+    nar_list = os.path.join(wd, "nar_concat.txt")
+    seq = [t_intro, pause_gap, t_main]
+    if use_outro:
+        seq += [pause_gap, t_outro]
+    with open(nar_list, "w", encoding="utf-8") as nf:
+        for fp in seq:
+            nf.write(f"file '{fp}'\n")
+    run(
+        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", nar_list, "-c:a", "libmp3lame", "-b:a", "128k", full_narration],
+        timeout=600,
     )
 
     if VIDEO_MODE == "vertical":
@@ -1445,41 +1495,24 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     wm_path = os.path.join(wd, "watermark.png")
     make_watermark_overlay(wm_path, w, h)
 
-    inputs = ["-i", video, "-i", wm_path, "-i", t_main, "-i", t_intro]
-    audio_labels = ["[main_voice]", "[t1]"]
-    a_chain = (
-        f"[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.35[main_voice];"
-        f"[3:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.40,adelay={intro_ms}|{intro_ms}[t1];"
-    )
-    next_idx = 4
-
-    if use_outro:
-        inputs += ["-i", t_outro]
-        a_chain += (
-            f"[{next_idx}:a]aresample=44100,aformat=channel_layouts=stereo,"
-            f"volume=1.40,adelay={outro_ms}|{outro_ms}[t2];"
-        )
-        audio_labels.append("[t2]")
-        next_idx += 1
-
+    inputs = ["-i", video, "-i", wm_path, "-i", full_narration]
     if ADD_DARK_AMBIENCE:
-        a_chain += (
+        a_chain = (
+            f"[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.35,adelay=300|300[voice];"
             f"sine=frequency=55:sample_rate=44100:duration={out_dur:.2f}[d1];"
-            f"sine=frequency=58.5:sample_rate=44100:duration={out_dur:.2f}[d2];"
-            f"[d1][d2]amix=inputs=2:normalize=0,lowpass=f=180,volume=0.045,"
+            f"sine=frequency=58.2:sample_rate=44100:duration={out_dur:.2f}[d2];"
+            f"[d1][d2]amix=inputs=2:normalize=0,lowpass=f=160,volume=0.032,"
             f"aformat=channel_layouts=stereo[drone];"
+            f"[voice][drone]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,"
+            f"alimiter=limit=0.95,apad[aout]"
         )
-        audio_labels.append("[drone]")
+    else:
+        a_chain = (
+            f"[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.35,"
+            f"adelay=300|300,alimiter=limit=0.95,apad[aout]"
+        )
 
-    mix_in = "".join(audio_labels)
-    fc = (
-        f"{v_chain};"
-        f"[vbase][1:v]overlay=0:0,format=yuv420p[vout];"
-        f"{a_chain}"
-        f"{mix_in}amix=inputs={len(audio_labels)}:duration=longest:"
-        f"dropout_transition=0:normalize=0,alimiter=limit=0.95,apad[aout]"
-    )
-
+    fc = f"{v_chain};[vbase][1:v]overlay=0:0,format=yuv420p[vout];{a_chain}"
     fc_file = os.path.join(wd, "final_edit.filter")
     with open(fc_file, "w", encoding="utf-8") as f:
         f.write(fc)
@@ -1514,7 +1547,7 @@ def make_thumb(video, thumb_path):
 
 
 # ==================================================================
-# Publisher 1: Telegram (Telethon MTProto up to 2 GB using API_ID + API_HASH)
+# Publisher 1: Telegram (Telethon MTProto up to 2 GB)
 # ==================================================================
 
 def _resolve_telegram_target(chat_id_str):
@@ -1700,7 +1733,7 @@ def run_self_test(output_video_path="test_output.mp4"):
             ],
             timeout=120,
         )
-        final_edit("SELFTEST001", src, output_video_path, wd, title="SCP-096 Popular Test")
+        final_edit("SELFTEST001", src, output_video_path, wd, title="SCP-096 Continuous Story Test")
         dur = media_duration(output_video_path)
         size_kb = os.path.getsize(output_video_path) / 1024.0
         print(f"Self-test passed! Output: {output_video_path} ({dur:.2f}s, {size_kb:.1f} KB)")
