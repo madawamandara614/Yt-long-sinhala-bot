@@ -1632,13 +1632,99 @@ def make_watermark_overlay(path, w, h):
     img.save(path)
 
 
+def _build_synced_video_clips(video, orig_dur, target_dur, wd):
+    """
+    Match the video length EXACTLY to the finished Sinhala narration duration so
+    voice and video always end together with zero silent tail:
+    - If target_dur is within ~12% of orig_dur: gently adjust playback speed.
+    - If voice is shorter than video (< 88% of orig_dur): evenly keep smooth clips
+      across the entire video timeline (preserving start, middle, and ending scenes)
+      so the cut video matches target_dur to the exact second.
+    Returns (input_args, v_chain_prefix, w, h, effective_dur).
+    """
+    if VIDEO_MODE == "vertical":
+        w, h = 720, 1280
+        grade = (
+            f"hflip,split=2[vbg][vfg];"
+            f"[vbg]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+            f"boxblur=25:25,eq=brightness=-0.18:contrast=1.1[bg];"
+            f"[vfg]scale={w}:-2:force_original_aspect_ratio=decrease,"
+            f"eq=brightness=-0.04:contrast=1.08:saturation=0.92[fg];"
+            f"[bg][fg]overlay=(W-w)/2:(H-h)/2"
+        )
+    else:
+        w, h = 1280, 720
+        grade = (
+            f"hflip,scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+            f"eq=brightness=-0.04:contrast=1.08:saturation=0.90,vignette=PI/4.5"
+        )
+
+    fade_start = max(target_dur - 1.0, 0.2)
+
+    # Case 1: Voice is close to original video length -> gentle speed sync (0.88x to 1.14x)
+    needed_speed = orig_dur / max(target_dur, 1.0)
+    if 0.88 <= needed_speed <= 1.14 or orig_dur <= 15.0:
+        eff_speed = max(0.88, min(1.14, needed_speed))
+        print(f"Syncing video via gentle speed fit ({eff_speed:.3f}x) -> exact {target_dur:.1f}s.")
+        inputs = ["-i", video]
+        v_chain = (
+            f"[0:v]setpts=(PTS-STARTPTS)/{eff_speed:.4f},{grade},"
+            f"fade=t=out:st={fade_start:.2f}:d=1.0[vbase]"
+        )
+        return inputs, v_chain, w, h, 1
+
+    # Case 2: Voice is shorter than video -> evenly trim smooth clips across the whole story
+    if needed_speed > 1.14:
+        num_clips = max(4, min(16, int(target_dur / 22) or 4))
+        keep_dur = target_dur / num_clips
+        win_dur = orig_dur / num_clips
+        print(
+            f"Voice ({target_dur:.1f}s) is shorter than video ({orig_dur:.1f}s): "
+            f"cutting into {num_clips} smooth clips ({keep_dur:.1f}s each) across the full story..."
+        )
+        inputs = []
+        concat_labels = []
+        prep_lines = []
+        for k in range(num_clips):
+            if k == num_clips - 1:
+                # Preserve the actual ending scene of the video
+                start_sec = max(0.0, orig_dur - keep_dur)
+            else:
+                start_sec = min(k * win_dur, max(0.0, orig_dur - keep_dur))
+            inputs += ["-ss", f"{start_sec:.2f}", "-t", f"{keep_dur:.3f}", "-i", video]
+            prep_lines.append(
+                f"[{k}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+                f"fps=30,setpts=PTS-STARTPTS[c{k}]"
+            )
+            concat_labels.append(f"[c{k}]")
+
+        v_chain = (
+            ";".join(prep_lines)
+            + ";"
+            + "".join(concat_labels)
+            + f"concat=n={num_clips}:v=1:a=0,{grade},"
+            + f"fade=t=out:st={fade_start:.2f}:d=1.0[vbase]"
+        )
+        return inputs, v_chain, w, h, num_clips
+
+    # Case 3: Voice is slightly longer than video -> gently slow down video to match
+    eff_speed = max(0.78, needed_speed)
+    print(f"Voice slightly longer than video -> gentle slow-down ({eff_speed:.3f}x) to {target_dur:.1f}s.")
+    inputs = ["-i", video]
+    v_chain = (
+        f"[0:v]setpts=(PTS-STARTPTS)/{eff_speed:.4f},{grade},"
+        f"fade=t=out:st={fade_start:.2f}:d=1.0[vbase]"
+    )
+    return inputs, v_chain, w, h, 1
+
+
 def final_edit(vid, video, out, wd, title="SCP Horror Story"):
-    print(f"Editing video ({VIDEO_MODE} mode, dark horror grade, Gemini 3.8 TTS narration)...")
+    print(f"Editing video ({VIDEO_MODE} mode, dark horror grade, exact voice-to-video end sync)...")
 
     dur = media_duration(video)
     if dur <= 0:
         raise Exception("Could not read video duration.")
-    out_dur = dur / SPEED
+    approx_out_dur = dur / SPEED
 
     t_intro = os.path.join(wd, "intro.mp3")
     t_outro = os.path.join(wd, "outro.mp3")
@@ -1647,9 +1733,9 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
 
     intro_dur = media_duration(t_intro)
     outro_dur = media_duration(t_outro)
-    use_outro = out_dur > (intro_dur + outro_dur + 4.0)
+    use_outro = approx_out_dur > (intro_dur + outro_dur + 4.0)
 
-    story_slot_sec = max(out_dur - intro_dur - (outro_dur if use_outro else 0.0) - 1.2, 4.0)
+    story_slot_sec = max(approx_out_dur - intro_dur - (outro_dur if use_outro else 0.0) - 1.2, 4.0)
     t_main = os.path.join(wd, "main_voice.mp3")
     generate_continuous_horror_voiceover(vid, video, t_main, wd, title=title, target_dur=story_slot_sec)
 
@@ -1669,45 +1755,42 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
         timeout=600,
     )
 
-    if VIDEO_MODE == "vertical":
-        w, h = 720, 1280
-        v_chain = (
-            f"[0:v]hflip,setpts=(PTS-STARTPTS)/{SPEED},split=2[vbg][vfg];"
-            f"[vbg]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-            f"boxblur=25:25,eq=brightness=-0.18:contrast=1.1[bg];"
-            f"[vfg]scale={w}:-2:force_original_aspect_ratio=decrease,"
-            f"eq=brightness=-0.04:contrast=1.08:saturation=0.92[fg];"
-            f"[bg][fg]overlay=(W-w)/2:(H-h)/2[vbase]"
-        )
+    # Lock final video duration to the EXACT finished narration length (+0.8s smooth fade-out)
+    narration_dur = media_duration(full_narration)
+    if narration_dur > 4.0:
+        final_dur = narration_dur + 0.8
     else:
-        w, h = 1280, 720
-        v_chain = (
-            f"[0:v]hflip,scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-            f"eq=brightness=-0.04:contrast=1.08:saturation=0.90,"
-            f"vignette=PI/4.5,setpts=(PTS-STARTPTS)/{SPEED}[vbase]"
-        )
+        final_dur = approx_out_dur
+
+    print(f"Exact End-Sync: narration={narration_dur:.1f}s, orig_video={dur:.1f}s -> final_output={final_dur:.1f}s.")
+
+    v_inputs, v_chain, w, h, v_input_count = _build_synced_video_clips(video, dur, final_dur, wd)
+    wm_idx = v_input_count
+    nar_idx = v_input_count + 1
 
     wm_path = os.path.join(wd, "watermark.png")
     make_watermark_overlay(wm_path, w, h)
 
-    inputs = ["-i", video, "-i", wm_path, "-i", full_narration]
+    inputs = [*v_inputs, "-i", wm_path, "-i", full_narration]
     if ADD_DARK_AMBIENCE:
         a_chain = (
-            f"[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.35,adelay=300|300[voice];"
-            f"sine=frequency=55:sample_rate=44100:duration={out_dur:.2f}[d1];"
-            f"sine=frequency=58.2:sample_rate=44100:duration={out_dur:.2f}[d2];"
+            f"[{nar_idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.35,adelay=300|300[voice];"
+            f"sine=frequency=55:sample_rate=44100:duration={final_dur:.2f}[d1];"
+            f"sine=frequency=58.2:sample_rate=44100:duration={final_dur:.2f}[d2];"
             f"[d1][d2]amix=inputs=2:normalize=0,lowpass=f=160,volume=0.030,"
             f"aformat=channel_layouts=stereo[drone];"
             f"[voice][drone]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,"
+            f"afade=t=out:st={max(final_dur - 1.0, 0.2):.2f}:d=1.0,"
             f"alimiter=limit=0.95,apad[aout]"
         )
     else:
         a_chain = (
-            f"[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.35,"
-            f"adelay=300|300,alimiter=limit=0.95,apad[aout]"
+            f"[{nar_idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.35,"
+            f"adelay=300|300,afade=t=out:st={max(final_dur - 1.0, 0.2):.2f}:d=1.0,"
+            f"alimiter=limit=0.95,apad[aout]"
         )
 
-    fc = f"{v_chain};[vbase][1:v]overlay=0:0,format=yuv420p[vout];{a_chain}"
+    fc = f"{v_chain};[vbase][{wm_idx}:v]overlay=0:0,format=yuv420p[vout];{a_chain}"
     fc_file = os.path.join(wd, "final_edit.filter")
     with open(fc_file, "w", encoding="utf-8") as f:
         f.write(fc)
@@ -1717,7 +1800,7 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
         *inputs,
         "-filter_complex_script", fc_file,
         "-map", "[vout]", "-map", "[aout]",
-        "-t", f"{out_dur:.2f}",
+        "-t", f"{final_dur:.2f}",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
         "-r", "30", "-c:a", "aac", "-b:a", "128k",
         "-movflags", "+faststart",
