@@ -1915,104 +1915,215 @@ def generate_cf_horror_bg(orig_title, out_path):
         return False
 
 
+def _draw_mixed_line(draw, x_start, y, text, si_font, en_font, fill, stroke_w=0, stroke_fill=(0, 0, 0, 255)):
+    """Draw a line containing both Sinhala and ASCII/English runs with zero tofu boxes."""
+    x_cur = x_start
+    for run_text in re.findall(r"[\x00-\x7F]+|[^\x00-\x7F]+", text):
+        is_ascii = all(ord(c) < 128 for c in run_text)
+        fnt = en_font if is_ascii else si_font
+        y_off = 4 if is_ascii else 0
+        draw.text(
+            (x_cur, y + y_off),
+            run_text,
+            font=fnt,
+            fill=fill,
+            stroke_width=stroke_w,
+            stroke_fill=stroke_fill,
+        )
+        rbox = draw.textbbox((x_cur, y + y_off), run_text, font=fnt)
+        x_cur = rbox[2]
+    return x_cur - x_start
+
+
+def _measure_mixed_width(draw, text, si_font, en_font):
+    total = 0
+    for run_text in re.findall(r"[\x00-\x7F]+|[^\x00-\x7F]+", text):
+        is_ascii = all(ord(c) < 128 for c in run_text)
+        fnt = en_font if is_ascii else si_font
+        rbox = draw.textbbox((0, 0), run_text, font=fnt)
+        total += (rbox[2] - rbox[0])
+    return total
+
+
+def _extract_scp_code(orig_title, yt_title):
+    for t in (orig_title or "", yt_title or ""):
+        m = re.search(r"SCP[\s\-]*(\d{2,5})", t, flags=re.IGNORECASE)
+        if m:
+            return "SCP", m.group(1)
+    return "SCP", "FILE"
+
+
 def make_thumb(video, thumb_path, title="භයානක අභිරහස් කතාව", orig_title=None):
     """
-    Generate a high-CTR 1280x720 YouTube horror thumbnail:
-    - Extracts a dramatic frame with high contrast + eerie crimson vignette
-    - Adds a dark gradient scrim for crisp text legibility
-    - Renders bold Sinhala hook title + top horror badge
+    Generate a high-CTR 1280x720 Sri Lankan SCP YouTube Thumbnail:
+    - Top solid black header band with bold 2-line white Sinhala hook + yellow English subtitle
+    - Iconic giant crimson red circle badge on top-left ('SCP' + number) with crisp white outline
+    - Bottom 70% cinematic artwork (Cloudflare FLUX AI artwork OR dual video-frame horror collage)
+    - Bottom-center black hook bar for maximum mobile readability
     """
-    raw_frame = thumb_path + "_raw.jpg"
-    got_cf_bg = generate_cf_horror_bg(orig_title or title, raw_frame)
+    w, h = 1280, 720
+    header_h = 212
+    art_h = h - header_h
+
+    raw_bg = thumb_path + "_raw_bg.jpg"
+    raw_frame2 = thumb_path + "_raw_f2.jpg"
+    got_cf_bg = generate_cf_horror_bg(orig_title or title, raw_bg)
+
     if not got_cf_bg:
         dur = media_duration(video)
-        t = min(15.0, max(dur * 0.30, 0.5))
+        t1 = min(15.0, max(dur * 0.25, 0.5))
+        t2 = min(max(dur * 0.65, t1 + 1.0), max(dur - 1.0, 0.5))
         run(
             [
-                "ffmpeg", "-y", "-ss", f"{t:.2f}", "-i", video,
+                "ffmpeg", "-y", "-ss", f"{t1:.2f}", "-i", video,
                 "-frames:v", "1", "-update", "1",
-                "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,eq=contrast=1.18:saturation=1.12:brightness=-0.05",
-                "-q:v", "2", raw_frame,
+                "-vf", f"scale={w}:{art_h}:force_original_aspect_ratio=increase,crop={w}:{art_h},eq=contrast=1.18:saturation=1.15:brightness=-0.04",
+                "-q:v", "2", raw_bg,
             ],
             timeout=120,
         )
+        try:
+            run(
+                [
+                    "ffmpeg", "-y", "-ss", f"{t2:.2f}", "-i", video,
+                    "-frames:v", "1", "-update", "1",
+                    "-vf", "scale=360:360:force_original_aspect_ratio=increase,crop=360:360,eq=contrast=1.22:saturation=1.1",
+                    "-q:v", "2", raw_frame2,
+                ],
+                timeout=120,
+            )
+        except Exception:
+            pass
 
     try:
-        base = Image.open(raw_frame).convert("RGBA")
-        w, h = base.size
+        canvas = Image.new("RGBA", (w, h), (5, 5, 7, 255))
 
-        # Dark horror bottom & left gradient overlay + subtle red danger border
-        overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        od = ImageDraw.Draw(overlay)
-        for y in range(int(h * 0.42), h):
-            alpha = int(215 * (max(0.0, (y - h * 0.42) / (h * 0.58)) ** 1.2))
-            od.line([(0, y), (w, y)], fill=(8, 4, 10, min(225, alpha)))
-        # Subtle crimson border frame
-        od.rectangle([0, 0, w - 1, h - 1], outline=(215, 25, 35, 230), width=10)
+        # Place bottom artwork (y = header_h .. h)
+        art_im = Image.open(raw_bg).convert("RGBA")
+        scale = max(w / art_im.width, art_h / art_im.height)
+        nw, nh = int(round(art_im.width * scale)), int(round(art_im.height * scale))
+        art_im = art_im.resize((nw, nh), Image.LANCZOS)
+        left = (nw - w) // 2
+        top = (nh - art_h) // 2
+        art_im = art_im.crop((left, top, left + w, top + art_h))
 
-        img = Image.alpha_composite(base, overlay)
-        d = ImageDraw.Draw(img)
+        # Subtle dark vignette at top edge of artwork so header blends smoothly
+        vig = Image.new("RGBA", (w, art_h), (0, 0, 0, 0))
+        vd = ImageDraw.Draw(vig)
+        for y in range(0, 48):
+            a = int(190 * (1.0 - y / 48.0))
+            vd.line([(0, y), (w, y)], fill=(5, 5, 7, a))
+        art_im = Image.alpha_composite(art_im, vig)
+        canvas.paste(art_im, (0, header_h))
 
-        # Load Sinhala-capable font
+        # Optional circular zoomed inset on bottom-left/center if second video frame exists
+        if os.path.exists(raw_frame2) and not got_cf_bg:
+            try:
+                ins = Image.open(raw_frame2).convert("RGBA").resize((240, 240), Image.LANCZOS)
+                mask = Image.new("L", (240, 240), 0)
+                ImageDraw.Draw(mask).ellipse([0, 0, 239, 239], fill=255)
+                ring_x, ring_y = 290, 415
+                d_tmp = ImageDraw.Draw(canvas)
+                d_tmp.ellipse([ring_x - 6, ring_y - 6, ring_x + 246, ring_y + 246], fill=(245, 245, 245, 235))
+                canvas.paste(ins, (ring_x, ring_y), mask)
+            except Exception:
+                pass
+
+        d = ImageDraw.Draw(canvas)
+
+        # Load Sinhala & English fonts
         sinhala_fonts = [
             "/usr/share/fonts/truetype/noto/NotoSansSinhala-Bold.ttf",
             "/usr/share/fonts/truetype/noto/NotoSansSinhala-Regular.ttf",
             FONT_PATH,
         ]
-        si_path = next((p for p in sinhala_fonts if os.path.exists(p)), FONT_PATH)
         en_candidates = [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             FONT_PATH,
         ]
+        si_path = next((p for p in sinhala_fonts if os.path.exists(p)), FONT_PATH)
         en_path = next((p for p in en_candidates if os.path.exists(p)), FONT_PATH)
+
         try:
-            badge_font = ImageFont.truetype(si_path, 34)
-            si_title_font = ImageFont.truetype(si_path, 64)
-            en_title_font = ImageFont.truetype(en_path, 60)
+            si_head_font = ImageFont.truetype(si_path, 50)
+            en_head_font = ImageFont.truetype(en_path, 48)
+            en_sub_font = ImageFont.truetype(en_path, 34)
+            circle_top_font = ImageFont.truetype(en_path, 76)
+            circle_num_font = ImageFont.truetype(en_path, 86)
+            bar_si_font = ImageFont.truetype(si_path, 32)
+            bar_en_font = ImageFont.truetype(en_path, 30)
         except Exception:
-            badge_font = ImageFont.load_default()
-            si_title_font = ImageFont.load_default()
-            en_title_font = ImageFont.load_default()
+            si_head_font = en_head_font = en_sub_font = circle_top_font = circle_num_font = bar_si_font = bar_en_font = ImageFont.load_default()
 
-        # Top-left horror badge
-        badge_text = "භයානක අභිරහස් කතා"
-        bx0, by0, bx1, by1 = d.textbbox((0, 0), badge_text, font=badge_font)
-        bw, bh = (bx1 - bx0) + 34, (by1 - by0) + 22
-        d.rounded_rectangle([38, 36, 38 + bw, 36 + bh], radius=12, fill=(205, 18, 28, 240))
-        d.text((55, 45), badge_text, font=badge_font, fill=(255, 255, 255, 255))
+        # 1. Giant Iconic Red SCP Circle Badge (top-left, overlapping black header & art)
+        cx, cy, rad = 165, 165, 145
+        # Drop shadow
+        d.ellipse([cx - rad + 5, cy - rad + 7, cx + rad + 5, cy + rad + 7], fill=(0, 0, 0, 180))
+        # Red circle with crisp white border
+        d.ellipse(
+            [cx - rad, cy - rad, cx + rad, cy + rad],
+            fill=(198, 12, 18, 255),
+            outline=(255, 255, 255, 235),
+            width=4,
+        )
+        scp_top, scp_num = _extract_scp_code(orig_title, title)
+        tb1 = d.textbbox((0, 0), scp_top, font=circle_top_font)
+        tb2 = d.textbbox((0, 0), scp_num, font=circle_num_font)
+        w1, h1 = tb1[2] - tb1[0], tb1[3] - tb1[1]
+        w2, h2 = tb2[2] - tb2[0], tb2[3] - tb2[1]
+        d.text((cx - w1 // 2, cy - h1 - 12), scp_top, font=circle_top_font, fill=(255, 255, 255, 255))
+        d.text((cx - w2 // 2, cy + 6), scp_num, font=circle_num_font, fill=(255, 255, 255, 255))
 
-        # Clean short hook text from title (strip hashtags & pipe suffixes)
-        clean_title = re.sub(r"#\S+", "", title or "").split("|")[0].strip()
-        if not clean_title:
-            clean_title = "අවසානය දක්වා බලන්න!"
+        # 2. Top-Right Bold 2-Line White Sinhala Headline (centered in x = 335..1245)
+        right_x0, right_x1 = 335, w - 35
+        right_w = right_x1 - right_x0
+        clean_si = re.sub(r"#\S+", "", title or "").split("|")[0].strip()
+        if not clean_si:
+            clean_si = "භයානක අභිරහස් කතාව අවසානය දක්වා බලන්න"
 
-        lines = _wrap_thumb_lines(d, clean_title, si_title_font, max_width=w - 110, max_lines=2)
-        y_pos = h - 75 - (len(lines) * 86)
-        for idx, line in enumerate(lines):
-            fill_color = (255, 220, 40, 255) if idx == 0 else (255, 255, 255, 255)
-            x_cur = 52
-            # Split into ASCII vs Sinhala runs so Latin letters (e.g. SCP-096) never render as tofu boxes
-            for run_text in re.findall(r"[\x00-\x7F]+|[^\x00-\x7F]+", line):
-                is_ascii = all(ord(c) < 128 for c in run_text)
-                fnt = en_title_font if is_ascii else si_title_font
-                y_off = 5 if is_ascii else 0
-                d.text(
-                    (x_cur, y_pos + y_off),
-                    run_text,
-                    font=fnt,
-                    fill=fill_color,
-                    stroke_width=7,
-                    stroke_fill=(0, 0, 0, 255),
-                )
-                rbox = d.textbbox((x_cur, y_pos + y_off), run_text, font=fnt)
-                x_cur = rbox[2]
-            y_pos += 86
+        lines = _wrap_thumb_lines(d, clean_si, si_head_font, max_width=right_w - 20, max_lines=2)
+        y_head = 16 if len(lines) == 2 else 46
+        for ln in lines:
+            lw = _measure_mixed_width(d, ln, si_head_font, en_head_font)
+            lx = right_x0 + max(0, (right_w - lw) // 2)
+            _draw_mixed_line(d, lx, y_head, ln, si_head_font, en_head_font, fill=(255, 255, 255, 255))
+            y_head += 66
 
-        img.convert("RGB").save(thumb_path, "JPEG", quality=93)
+        # 3. Yellow/Gold Uppercase English Subtitle directly beneath Sinhala headline
+        sub_en = re.sub(r"[^A-Za-z0-9\s\-:\.'!?]", "", orig_title or "").strip().upper()
+        if len(sub_en) > 36:
+            sub_en = sub_en[:35].rsplit(" ", 1)[0]
+        if not sub_en:
+            sub_en = "SINHALA HORROR STORY"
+        sb = d.textbbox((0, 0), sub_en, font=en_sub_font)
+        sw = sb[2] - sb[0]
+        sx = right_x0 + max(0, (right_w - sw) // 2)
+        d.text((sx, header_h - 52), sub_en, font=en_sub_font, fill=(228, 198, 28, 255))
+
+        # 4. Bottom-Center Black Hook Strip (just like viral Sri Lankan SCP thumbnails)
+        hook_text = f"{scp_top} {scp_num} සම්පූර්ණ සිංහල කතාව"
+        hw = _measure_mixed_width(d, hook_text, bar_si_font, bar_en_font)
+        pad_x = 34
+        bar_w = min(w - 160, hw + pad_x * 2)
+        bx0 = (w - bar_w) // 2
+        by0 = h - 68
+        d.rounded_rectangle([bx0, by0, bx0 + bar_w, h - 14], radius=8, fill=(0, 0, 0, 232))
+        _draw_mixed_line(
+            d,
+            bx0 + max(12, (bar_w - hw) // 2),
+            by0 + 7,
+            hook_text,
+            bar_si_font,
+            bar_en_font,
+            fill=(255, 255, 255, 255),
+        )
+
+        canvas.convert("RGB").save(thumb_path, "JPEG", quality=94)
     finally:
-        if os.path.exists(raw_frame):
-            os.remove(raw_frame)
+        for tmp_f in (raw_bg, raw_frame2):
+            if os.path.exists(tmp_f):
+                os.remove(tmp_f)
 
 
 # ==================================================================
@@ -2062,6 +2173,12 @@ def upload_to_telegram(video_path, thumb_path, yt_title, yt_desc, vid):
                         DocumentAttributeVideo(duration=dur, w=w, h=h, supports_streaming=True)
                     ],
                 )
+                if os.path.exists(thumb_path):
+                    await client.send_file(
+                        target,
+                        file=thumb_path,
+                        caption=f"🖼️ Thumbnail: {yt_title}",
+                    )
             finally:
                 await client.disconnect()
 
