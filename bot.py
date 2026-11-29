@@ -99,7 +99,7 @@ GEMINI_API_KEYS = [
     for k in (os.getenv("GEMINI_API_KEYS") or os.getenv("GEMINI_API_KEY") or "").split(",")
     if k.strip()
 ]
-# Prioritize strongest Sinhala-capable Gemini models first
+# Text script models (strongest Sinhala first)
 GEMINI_MODELS = [
     m.strip()
     for m in os.getenv(
@@ -108,6 +108,21 @@ GEMINI_MODELS = [
     ).split(",")
     if m.strip()
 ]
+# Native AI Voice models (Google AI Studio Free Tier — uses same GEMINI_API_KEY!)
+GEMINI_TTS_MODELS = [
+    m.strip()
+    for m in os.getenv(
+        "GEMINI_TTS_MODELS",
+        "gemini-3.8-flash-tts,gemini-3.8-flash-lite-tts",
+    ).split(",")
+    if m.strip()
+]
+GEMINI_TTS_VOICE = os.getenv("GEMINI_TTS_VOICE", "Charon").strip()   # Deep male narrator voice
+GEMINI_TTS_STYLE = os.getenv(
+    "GEMINI_TTS_STYLE",
+    "Deep, calm, suspenseful, slightly eerie Sinhala male horror storyteller with natural human pacing",
+).strip()
+TTS_ENGINE = os.getenv("TTS_ENGINE", "gemini").strip().lower()       # "gemini" (primary + edge fallback) or "edge"
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 RAPIDAPI_KEY = os.getenv("RAPIDAPI_KEY", "").strip()
@@ -136,8 +151,7 @@ MAX_TRIES = int(os.getenv("MAX_TRIES", "3"))
 VIDEO_MODE = os.getenv("VIDEO_MODE", "landscape").strip().lower()
 SPEED = float(os.getenv("VIDEO_SPEED", "1.02"))
 
-# Crystal-Clear Natural Sinhala Male Voice (Edge-TTS si-LK-SameeraNeural)
-# -2Hz keeps consonants super clear (no blurring/robotic sound) while -4% gives calm storytelling pace
+# Edge-TTS Fallback Settings (si-LK-SameeraNeural)
 VOICE = os.getenv("TTS_VOICE", "si-LK-SameeraNeural").strip()
 VOICE_PITCH = os.getenv("TTS_PITCH", "-2Hz").strip()
 VOICE_RATE = os.getenv("TTS_RATE", "-4%").strip()
@@ -170,6 +184,7 @@ WARP_PROXY = None
 _CLOUD_ENV_READY = False
 _TEMP_COOKIE_PATH = None
 _GEMINI_KEY_IDX = 0
+_GEMINI_TTS_DISABLED = False
 
 
 # ==================================================================
@@ -942,7 +957,7 @@ def transcribe_long_audio_groq(video_path, wd):
 # AI Storyteller: Gemini API (Primary — Best Sinhala) -> Groq Fallback
 # ==================================================================
 
-def gemini_generate(system_prompt, user_prompt, max_tokens=4096, temperature=0.75):
+def gemini_generate(system_prompt, user_prompt, max_tokens=4096):
     global _GEMINI_KEY_IDX
     if not GEMINI_API_KEYS:
         raise Exception("GEMINI_API_KEY is not set.")
@@ -955,18 +970,16 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=4096, temperature=0.7
             key = GEMINI_API_KEYS[(_GEMINI_KEY_IDX + attempt) % num_keys]
             endpoint = (
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{model}:generateContent?key={key}"
+                f"{model}:generateContent"
             )
+            headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
             payload = {
                 "system_instruction": {"parts": [{"text": system_prompt}]},
                 "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                "generationConfig": {
-                    "temperature": temperature,
-                    "maxOutputTokens": max_tokens,
-                },
+                "generationConfig": {"maxOutputTokens": max_tokens},
             }
             try:
-                r = requests.post(endpoint, json=payload, timeout=120)
+                r = requests.post(endpoint, headers=headers, json=payload, timeout=120)
                 if r.status_code == 429:
                     last_err = f"{model} rate-limited (429)"
                     _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
@@ -1038,7 +1051,7 @@ def ai_generate(system_prompt, user_prompt, max_tokens=4096):
 
 
 # ==================================================================
-# Phonetic Sinhala Pronunciation Cleaner for Edge-TTS (Zero Mangled English!)
+# Phonetic Sinhala Pronunciation Cleaner (Zero Mangled English!)
 # ==================================================================
 
 _SINHALA_DIGIT_MAP = {
@@ -1086,10 +1099,6 @@ _COMMON_PHONETIC_TERMS = [
 
 
 def sinhala_phonetic_cleanup(text):
-    """
-    Guarantee crystal-clear Sinhala TTS pronunciation by stripping symbols and converting
-    any leftover English SCP codes/acronyms into exact phonetic Sinhala spelling.
-    """
     t = re.sub(r"\[[^\]]*\]", "", text or "")
     t = re.sub(r"\([^)]*\)", "", t)
     t = re.sub(r"[*_#`~<>|\"“”‘’]", "", t)
@@ -1098,7 +1107,6 @@ def sinhala_phonetic_cleanup(text):
     for pattern, repl in _COMMON_PHONETIC_TERMS:
         t = re.sub(pattern, repl, t, flags=re.IGNORECASE)
 
-    # Convert dashes between words into natural commas for smooth TTS breathing
     t = re.sub(r"\s*[—–\-]+\s*", ", ", t)
     t = re.sub(r"\s+,", ",", t)
     t = re.sub(r",{2,}", ",", t)
@@ -1153,18 +1161,12 @@ def group_segments_into_chapters(segments, total_video_sec, chapter_sec=210.0):
 
 
 def polish_sinhala_for_tts(raw_script):
-    """
-    2nd-pass Sri Lankan Sinhala Editor + Phonetic Pronunciation Polisher.
-    Fixes grammar/spelling mistakes AND converts any remaining English words or digits
-    into crystal-clear Sinhala phonetic spelling so Edge-TTS reads every word cleanly.
-    """
     if not GEMINI_API_KEYS or not raw_script.strip():
         return sinhala_phonetic_cleanup(raw_script)
 
-    # Check if there are any English letters or digits or if we should polish grammar
     editor_system = (
         "ඔබ ශ්‍රී ලංකාවේ ප්‍රවීණ සිංහල භාෂා සංස්කාරකවරයෙක් සහ හඬකැවීම් (Voiceover) පිටපත් සකසන්නෙකි.\n"
-        "පහත සිංහල කතා පිටපත සිංහල TTS කටහඬකට ඉතාම පැහැදිලිව කියවීමට හැකි වන සේ සංස්කරණය කරන්න:\n"
+        "පහත සිංහල කතා පිටපත AI කටහඬකට ඉතාම පැහැදිලිව කියවීමට හැකි වන සේ සංස්කරණය කරන්න:\n"
         "1. සියලුම සිංහල අක්ෂර වින්‍යාස (spelling) සහ ව්‍යාකරණ වැරදි නිවැරදි කර, 100% ස්වභාවික ශ්‍රී ලාංකික කථන සිංහලෙන් ලියන්න.\n"
         "2. ඉංග්‍රීසි අකුරු (A-Z) හෝ ඉලක්කම් (0-9) එකක්වත් තියන්න එපා! සෑම ඉංග්‍රීසි වචනයක්ම, නමක්ම, සහ ඉලක්කමක්ම "
         "සිංහලෙන් හරියටම උච්චාරණය වෙන විදියට සිංහල අකුරෙන්ම ලියන්න "
@@ -1174,7 +1176,7 @@ def polish_sinhala_for_tts(raw_script):
         "4. හුස්ම ගන්න තැන්වලට කොමා (,) සහ තිත් (.) නිවැරදිව යොදන්න. අමතර සටහන් කිසිවක් නොදා සංස්කරණය කළ සිංහල පෙළ පමණක් දෙන්න."
     )
     try:
-        polished = gemini_generate(editor_system, raw_script, max_tokens=4096, temperature=0.35)
+        polished = gemini_generate(editor_system, raw_script, max_tokens=4096)
         if polished and len(polished.split()) >= int(len(raw_script.split()) * 0.7):
             return sinhala_phonetic_cleanup(polished)
     except Exception as e:
@@ -1191,14 +1193,8 @@ def write_continuous_sinhala_story(chapters, title):
         "1. 100% නිවැරදි, පැහැදිලි, ස්වභාවික ශ්‍රී ලාංකික කථන සිංහල (Spoken Sinhala) භාවිතා කරන්න. "
         "ව්‍යාකරණ වැරදි හෝ නීරස පොත් භාෂාව ('වන්නේය', 'කළේය') භාවිතා කරන්න එපා. "
         "'වුණා', 'කළා', 'තිබුණා', 'හැබැයි ඊට පස්සේ...', 'ඇත්තටම එතන වුණේ...' ලෙස මිනිසෙක් කතාවක් කියන රටාවෙන් ලියන්න.\n"
-        "2. **ඉංග්‍රීසි අකුරු (A-Z) සහ ඉලක්කම් (0-9) කිසිසේත්ම භාවිතා කරන්න එපා!** "
-        "සෑම ඉංග්‍රීසි නමක්ම, තාක්ෂණික වචනයක්ම, සහ අංකයක්ම කටහඬින් හරියටම උච්චාරණය වෙන ලෙස සිංහල අකුරෙන්ම ලියන්න:\n"
-        "   - SCP-096 -> එස් සී පී බිංදුවයි නවයයි හය\n"
-        "   - SCP Foundation -> එස් සී පී ෆවුන්ඩේෂන් එක\n"
-        "   - Keter / Euclid -> කීටර් / යුක්ලිඩ්\n"
-        "   - Site-19 -> සයිට් දහනවය\n"
-        "   - Researcher -> පර්යේෂකයා\n"
-        "   - Security camera -> සිකියුරිටි කැමරා\n"
+        "2. ඉංග්‍රීසි අකුරු (A-Z) සහ ඉලක්කම් (0-9) කිසිසේත්ම භාවිතා කරන්න එපා! "
+        "සෑම ඉංග්‍රීසි නමක්ම, තාක්ෂණික වචනයක්ම, සහ අංකයක්ම කටහඬින් හරියටම උච්චාරණය වෙන ලෙස සිංහල අකුරෙන්ම ලියන්න.\n"
         "3. ඉල්ලා ඇති වචන ගණන (target words) අනිවාර්යයෙන්ම සම්පූර්ණ කරන්න — කතාව කෙටි කරන්න එපා.\n"
         "4. Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් සම්පූර්ණයෙන්ම ඉවත් කරන්න.\n"
         "5. ඉමෝජි, තරු ලකුණු (*), මාතෘකා, හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා. "
@@ -1244,7 +1240,6 @@ def write_continuous_sinhala_story(chapters, title):
             print(f"Story chapter {part_num} warning: {str(e)[:120]}")
             script = ""
 
-        # Expand if too short
         word_count = len(script.split())
         if script and word_count < int(target_words * 0.72) and target_words >= 80:
             print(f"Chapter {part_num} had {word_count}/{target_words} words — expanding...")
@@ -1260,7 +1255,6 @@ def write_continuous_sinhala_story(chapters, title):
             except Exception as e:
                 print(f"Chapter {part_num} expansion skipped: {str(e)[:100]}")
 
-        # 2nd-pass Sinhala Proofread & Phonetic Polish so grammar & English pronunciation are crystal clear
         if script:
             script = polish_sinhala_for_tts(script)
         else:
@@ -1279,7 +1273,7 @@ def write_continuous_sinhala_story(chapters, title):
     return story_chapters
 
 
-def _split_into_tts_paragraphs(text, max_chars=520):
+def _split_into_tts_paragraphs(text, max_chars=700):
     raw_paras = [p.strip() for p in re.split(r"\n+", text) if p.strip()]
     chunks = []
     for p in raw_paras:
@@ -1300,8 +1294,122 @@ def _split_into_tts_paragraphs(text, max_chars=520):
 
 
 # ==================================================================
-# Crystal-Clear Natural Sinhala Male TTS (Edge-TTS si-LK-SameeraNeural)
+# Primary AI Voice: Gemini 3.8 Flash TTS (Free Tier) -> Edge-TTS Fallback
 # ==================================================================
+
+def synthesize_gemini_38_tts(clean_text, raw_out_mp3):
+    """
+    Generate expressive, human-like Sinhala horror narration using Gemini 3.8 Flash TTS
+    (v1beta generateContent with responseModalities=['AUDIO'], prebuilt voice 'Charon',
+    and speechMetadata.style). Returns True on success, False if unavailable/quota hit.
+    """
+    global _GEMINI_KEY_IDX, _GEMINI_TTS_DISABLED
+    if _GEMINI_TTS_DISABLED or not GEMINI_API_KEYS:
+        return False
+
+    num_keys = len(GEMINI_API_KEYS)
+    last_err = None
+
+    for model in GEMINI_TTS_MODELS:
+        for attempt in range(num_keys):
+            key = GEMINI_API_KEYS[(_GEMINI_KEY_IDX + attempt) % num_keys]
+            endpoint = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:generateContent"
+            )
+            headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+            payload = {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "text": clean_text,
+                                "speechMetadata": {"style": GEMINI_TTS_STYLE},
+                            }
+                        ],
+                    }
+                ],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {
+                        "voiceConfig": {
+                            "prebuiltVoiceConfig": {"voiceName": GEMINI_TTS_VOICE}
+                        }
+                    },
+                },
+            }
+            try:
+                r = requests.post(endpoint, headers=headers, json=payload, timeout=120)
+                if r.status_code == 429:
+                    last_err = f"{model} rate-limited (429)"
+                    _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
+                    time.sleep(3.0)
+                    continue
+                if r.status_code != 200:
+                    last_err = f"{model} HTTP {r.status_code}: {r.text[:180]}"
+                    continue
+
+                data = r.json()
+                candidates = data.get("candidates") or []
+                audio_b64 = None
+                mime_type = "audio/wav"
+                for cand in candidates:
+                    for part in (cand.get("content") or {}).get("parts") or []:
+                        inline = part.get("inlineData") or part.get("inline_data")
+                        if inline and inline.get("data"):
+                            audio_b64 = inline["data"]
+                            mime_type = str(inline.get("mimeType") or inline.get("mime_type") or "audio/wav").lower()
+                            break
+                    if audio_b64:
+                        break
+
+                if not audio_b64:
+                    last_err = f"{model} returned no audio bytes"
+                    continue
+
+                raw_bytes = base64.b64decode(audio_b64)
+                if len(raw_bytes) < 500:
+                    last_err = f"{model} returned tiny audio ({len(raw_bytes)}B)"
+                    continue
+
+                # Gemini 3.8 TTS returns WAV with RIFF header by default; handle raw PCM too just in case
+                is_pcm = ("l16" in mime_type or "pcm" in mime_type) and not raw_bytes.startswith(b"RIFF")
+                tmp_in = raw_out_mp3 + (".pcm" if is_pcm else ".wav")
+                with open(tmp_in, "wb") as af:
+                    af.write(raw_bytes)
+                try:
+                    if is_pcm:
+                        run(
+                            [
+                                "ffmpeg", "-y", "-f", "s16le", "-ar", "24000", "-ac", "1",
+                                "-i", tmp_in, "-ar", "44100", "-ac", "2",
+                                "-c:a", "libmp3lame", "-b:a", "128k", raw_out_mp3,
+                            ],
+                            timeout=120,
+                        )
+                    else:
+                        run(
+                            [
+                                "ffmpeg", "-y", "-i", tmp_in, "-ar", "44100", "-ac", "2",
+                                "-c:a", "libmp3lame", "-b:a", "128k", raw_out_mp3,
+                            ],
+                            timeout=120,
+                        )
+                finally:
+                    if os.path.exists(tmp_in):
+                        os.remove(tmp_in)
+
+                if os.path.exists(raw_out_mp3) and media_duration(raw_out_mp3) > 0.3:
+                    _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
+                    time.sleep(1.2)  # Polite pacing for free-tier RPM
+                    return True
+            except Exception as e:
+                last_err = str(e)
+
+    print(f"Gemini 3.8 TTS warning ({str(last_err)[:140]}), falling back to Edge-TTS...")
+    return False
+
 
 def make_natural_sinhala_tts(text, out_path):
     clean_text = sinhala_phonetic_cleanup(text)
@@ -1311,8 +1419,16 @@ def make_natural_sinhala_tts(text, out_path):
 
     raw_tts = out_path + "_raw.mp3"
     generated = False
+    used_gemini_tts = False
 
-    if HAS_EDGE_TTS:
+    # 1. Primary: Gemini 3.8 Flash TTS (expressive human Sinhala horror narrator, free tier!)
+    if TTS_ENGINE == "gemini" and GEMINI_API_KEYS:
+        if synthesize_gemini_38_tts(clean_text, raw_tts):
+            generated = True
+            used_gemini_tts = True
+
+    # 2. Fallback: Edge-TTS (si-LK-SameeraNeural)
+    if not generated and HAS_EDGE_TTS:
         for retry in range(3):
             try:
                 async def _go():
@@ -1330,6 +1446,7 @@ def make_natural_sinhala_tts(text, out_path):
                 print(f"Edge-TTS attempt {retry + 1} warning: {str(e)[:100]}")
                 time.sleep(1.5)
 
+    # 3. Last-resort fallback: gTTS Sinhala
     if not generated and HAS_GTTS:
         try:
             gtts_raw = out_path + "_gtts.mp3"
@@ -1352,8 +1469,8 @@ def make_natural_sinhala_tts(text, out_path):
         silent_audio(out_path, 0.5)
         return
 
-    # Clean vocal clarity EQ (crisp Sinhala consonants + subtle warm bass, zero distortion)
-    if SPOOKY_AUDIO_FX:
+    # Clean studio vocal mastering (light touch for Gemini TTS since it already sounds studio-grade)
+    if SPOOKY_AUDIO_FX and not used_gemini_tts:
         afilter = (
             "aresample=44100,aformat=channel_layouts=stereo,"
             "highpass=f=75,lowshelf=g=2.2:f=120,"
@@ -1361,7 +1478,7 @@ def make_natural_sinhala_tts(text, out_path):
             "alimiter=limit=0.95"
         )
     else:
-        afilter = "aresample=44100,aformat=channel_layouts=stereo,alimiter=limit=0.95"
+        afilter = "aresample=44100,aformat=channel_layouts=stereo,highpass=f=65,alimiter=limit=0.95"
 
     try:
         run(
@@ -1394,9 +1511,10 @@ def generate_continuous_horror_voiceover(vid, video_path, audio_out_path, wd, ti
     concat_files = []
     part_idx = 0
 
-    print("Synthesizing clear natural Sinhala narration (si-LK-SameeraNeural)...")
+    engine_label = f"Gemini 3.8 Flash TTS ({GEMINI_TTS_VOICE})" if (TTS_ENGINE == "gemini" and GEMINI_API_KEYS) else f"Edge-TTS ({VOICE})"
+    print(f"Synthesizing clear natural Sinhala narration via {engine_label}...")
     for c_idx, ch_text in enumerate(story_chapters):
-        paras = _split_into_tts_paragraphs(ch_text, max_chars=520)
+        paras = _split_into_tts_paragraphs(ch_text, max_chars=700)
         for p_idx, p_text in enumerate(paras):
             part_path = os.path.join(wd, f"story_part_{part_idx:03d}.mp3")
             make_natural_sinhala_tts(p_text, part_path)
@@ -1515,7 +1633,7 @@ def make_watermark_overlay(path, w, h):
 
 
 def final_edit(vid, video, out, wd, title="SCP Horror Story"):
-    print(f"Editing video ({VIDEO_MODE} mode, dark horror grade, clear Sinhala storytelling)...")
+    print(f"Editing video ({VIDEO_MODE} mode, dark horror grade, Gemini 3.8 TTS narration)...")
 
     dur = media_duration(video)
     if dur <= 0:
@@ -1810,7 +1928,7 @@ def run_self_test(output_video_path="test_output.mp4"):
             ],
             timeout=120,
         )
-        final_edit("SELFTEST001", src, output_video_path, wd, title="SCP-096 Phonetic Test")
+        final_edit("SELFTEST001", src, output_video_path, wd, title="SCP-096 Gemini TTS Test")
         dur = media_duration(output_video_path)
         size_kb = os.path.getsize(output_video_path) / 1024.0
         print(f"Self-test passed! Output: {output_video_path} ({dur:.2f}s, {size_kb:.1f} KB)")
