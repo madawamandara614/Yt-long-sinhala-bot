@@ -142,6 +142,11 @@ YT_REFRESH_TOKEN = os.getenv("YT_REFRESH_TOKEN", "").strip()
 YOUTUBE_CATEGORY_ID = os.getenv("YOUTUBE_CATEGORY_ID", "24").strip()
 YOUTUBE_PRIVACY = os.getenv("YOUTUBE_PRIVACY", "public").strip()
 
+# Cloudflare Workers AI Thumbnail Settings (100% Free Daily Neurons)
+CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID", "").strip()
+CF_API_TOKEN = os.getenv("CF_API_TOKEN", "").strip()
+CF_IMAGE_MODEL = os.getenv("CF_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell").strip()
+
 YT_COOKIES_B64 = os.getenv("YT_COOKIES_B64", "").strip()
 YT_COOKIES = os.getenv("YT_COOKIES", "").strip()
 
@@ -1812,16 +1817,202 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
         raise Exception("Final video was not created correctly.")
 
 
-def make_thumb(video, thumb_path):
-    dur = media_duration(video)
-    t = min(5.0, max(dur * 0.25, 0.5))
-    run(
-        [
-            "ffmpeg", "-y", "-ss", f"{t:.2f}", "-i", video,
-            "-frames:v", "1", "-update", "1", "-q:v", "3", thumb_path,
-        ],
-        timeout=120,
+def _wrap_thumb_lines(draw, text, font, max_width, max_lines=2):
+    words = (text or "").split()
+    lines = []
+    cur = ""
+    for w in words:
+        test = (cur + " " + w).strip() if cur else w
+        box = draw.textbbox((0, 0), test, font=font, stroke_width=6)
+        if (box[2] - box[0]) <= max_width or not cur:
+            cur = test
+        else:
+            lines.append(cur)
+            cur = w
+            if len(lines) >= max_lines - 1:
+                break
+    if cur and len(lines) < max_lines:
+        lines.append(cur)
+    return lines
+
+
+def generate_cf_horror_bg(orig_title, out_path):
+    """
+    Generate a dramatic, text-free 1280x720 horror thumbnail background via
+    Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell, free daily tier).
+    """
+    if not (CF_ACCOUNT_ID and CF_API_TOKEN):
+        return False
+
+    img_prompt = (
+        f"Ultra-detailed dark cinematic horror illustration inspired by {orig_title}, "
+        "eerie shadowy monster silhouette in a dimly lit abandoned laboratory corridor, "
+        "dramatic red and cold cyan volumetric lighting, intense suspenseful atmosphere, "
+        "high contrast YouTube thumbnail composition, 16:9 widescreen, clean composition, "
+        "strictly no text, no letters, no logos, no watermarks"
     )
+    try:
+        ai_p = ai_generate(
+            "Write a single vivid English image-generation prompt (under 55 words) for a terrifying, "
+            "high-CTR YouTube horror thumbnail artwork inspired by the given SCP/mystery video title. "
+            "Focus on dramatic lighting, eerie shadows, and cinematic composition. "
+            "MUST end with: '16:9 widescreen, no text, no letters, no watermarks'. Output ONLY the prompt.",
+            f"Video title: {orig_title}",
+            max_tokens=160,
+        )
+        if ai_p and len(ai_p) > 20:
+            img_prompt = ai_p.strip()
+    except Exception:
+        pass
+
+    print("Generating AI horror thumbnail artwork via Cloudflare Workers AI (flux-1-schnell)...")
+    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{CF_IMAGE_MODEL}"
+    headers = {
+        "Authorization": f"Bearer {CF_API_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    try:
+        r = requests.post(
+            url,
+            headers=headers,
+            json={"prompt": img_prompt[:1800], "steps": 6},
+            timeout=90,
+        )
+        if r.status_code != 200:
+            print(f"Cloudflare AI HTTP {r.status_code}: {r.text[:160]}")
+            return False
+
+        ctype = (r.headers.get("content-type") or "").lower()
+        if "application/json" in ctype:
+            b64_img = ((r.json().get("result") or {}).get("image")) or ""
+            if not b64_img:
+                return False
+            img_bytes = base64.b64decode(b64_img)
+        else:
+            img_bytes = r.content
+
+        tmp_raw = out_path + "_cf.png"
+        with open(tmp_raw, "wb") as f:
+            f.write(img_bytes)
+        try:
+            im = Image.open(tmp_raw).convert("RGB")
+            # Cover-crop cleanly to 1280x720 without stretching
+            tw, th = 1280, 720
+            scale = max(tw / im.width, th / im.height)
+            nw, nh = int(round(im.width * scale)), int(round(im.height * scale))
+            im = im.resize((nw, nh), Image.LANCZOS)
+            left = (nw - tw) // 2
+            top = (nh - th) // 2
+            im = im.crop((left, top, left + tw, top + th))
+            im.save(out_path, "JPEG", quality=94)
+            print("Cloudflare AI horror background generated!")
+            return True
+        finally:
+            if os.path.exists(tmp_raw):
+                os.remove(tmp_raw)
+    except Exception as e:
+        print(f"Cloudflare AI thumbnail warning ({str(e)[:120]}), falling back to video frame...")
+        return False
+
+
+def make_thumb(video, thumb_path, title="භයානක අභිරහස් කතාව", orig_title=None):
+    """
+    Generate a high-CTR 1280x720 YouTube horror thumbnail:
+    - Extracts a dramatic frame with high contrast + eerie crimson vignette
+    - Adds a dark gradient scrim for crisp text legibility
+    - Renders bold Sinhala hook title + top horror badge
+    """
+    raw_frame = thumb_path + "_raw.jpg"
+    got_cf_bg = generate_cf_horror_bg(orig_title or title, raw_frame)
+    if not got_cf_bg:
+        dur = media_duration(video)
+        t = min(15.0, max(dur * 0.30, 0.5))
+        run(
+            [
+                "ffmpeg", "-y", "-ss", f"{t:.2f}", "-i", video,
+                "-frames:v", "1", "-update", "1",
+                "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,eq=contrast=1.18:saturation=1.12:brightness=-0.05",
+                "-q:v", "2", raw_frame,
+            ],
+            timeout=120,
+        )
+
+    try:
+        base = Image.open(raw_frame).convert("RGBA")
+        w, h = base.size
+
+        # Dark horror bottom & left gradient overlay + subtle red danger border
+        overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        od = ImageDraw.Draw(overlay)
+        for y in range(int(h * 0.42), h):
+            alpha = int(215 * (max(0.0, (y - h * 0.42) / (h * 0.58)) ** 1.2))
+            od.line([(0, y), (w, y)], fill=(8, 4, 10, min(225, alpha)))
+        # Subtle crimson border frame
+        od.rectangle([0, 0, w - 1, h - 1], outline=(215, 25, 35, 230), width=10)
+
+        img = Image.alpha_composite(base, overlay)
+        d = ImageDraw.Draw(img)
+
+        # Load Sinhala-capable font
+        sinhala_fonts = [
+            "/usr/share/fonts/truetype/noto/NotoSansSinhala-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansSinhala-Regular.ttf",
+            FONT_PATH,
+        ]
+        si_path = next((p for p in sinhala_fonts if os.path.exists(p)), FONT_PATH)
+        en_candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            FONT_PATH,
+        ]
+        en_path = next((p for p in en_candidates if os.path.exists(p)), FONT_PATH)
+        try:
+            badge_font = ImageFont.truetype(si_path, 34)
+            si_title_font = ImageFont.truetype(si_path, 64)
+            en_title_font = ImageFont.truetype(en_path, 60)
+        except Exception:
+            badge_font = ImageFont.load_default()
+            si_title_font = ImageFont.load_default()
+            en_title_font = ImageFont.load_default()
+
+        # Top-left horror badge
+        badge_text = "භයානක අභිරහස් කතා"
+        bx0, by0, bx1, by1 = d.textbbox((0, 0), badge_text, font=badge_font)
+        bw, bh = (bx1 - bx0) + 34, (by1 - by0) + 22
+        d.rounded_rectangle([38, 36, 38 + bw, 36 + bh], radius=12, fill=(205, 18, 28, 240))
+        d.text((55, 45), badge_text, font=badge_font, fill=(255, 255, 255, 255))
+
+        # Clean short hook text from title (strip hashtags & pipe suffixes)
+        clean_title = re.sub(r"#\S+", "", title or "").split("|")[0].strip()
+        if not clean_title:
+            clean_title = "අවසානය දක්වා බලන්න!"
+
+        lines = _wrap_thumb_lines(d, clean_title, si_title_font, max_width=w - 110, max_lines=2)
+        y_pos = h - 75 - (len(lines) * 86)
+        for idx, line in enumerate(lines):
+            fill_color = (255, 220, 40, 255) if idx == 0 else (255, 255, 255, 255)
+            x_cur = 52
+            # Split into ASCII vs Sinhala runs so Latin letters (e.g. SCP-096) never render as tofu boxes
+            for run_text in re.findall(r"[\x00-\x7F]+|[^\x00-\x7F]+", line):
+                is_ascii = all(ord(c) < 128 for c in run_text)
+                fnt = en_title_font if is_ascii else si_title_font
+                y_off = 5 if is_ascii else 0
+                d.text(
+                    (x_cur, y_pos + y_off),
+                    run_text,
+                    font=fnt,
+                    fill=fill_color,
+                    stroke_width=7,
+                    stroke_fill=(0, 0, 0, 255),
+                )
+                rbox = d.textbbox((x_cur, y_pos + y_off), run_text, font=fnt)
+                x_cur = rbox[2]
+            y_pos += 86
+
+        img.convert("RGB").save(thumb_path, "JPEG", quality=93)
+    finally:
+        if os.path.exists(raw_frame):
+            os.remove(raw_frame)
 
 
 # ==================================================================
@@ -1975,7 +2166,7 @@ def process(vid, skip_upload=False):
         out = os.path.join(wd, "out.mp4")
         thumb = os.path.join(wd, "thumb.jpg")
         final_edit(vid, src, out, wd, title=orig_title)
-        make_thumb(out, thumb)
+        make_thumb(out, thumb, title=yt_title, orig_title=orig_title)
 
         if skip_upload:
             local_out = f"output_{vid}.mp4"
