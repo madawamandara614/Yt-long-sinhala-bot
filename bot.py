@@ -1797,6 +1797,103 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     print(f"All {len(scene_mp4s)} scenes locked & joined! Final duration: {media_duration(out):.1f}s.")
 
 
+def generate_cf_horror_bg(orig_title, out_path):
+    """
+    Generate a dramatic, text-free 1280x720 horror thumbnail background via
+    Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell, free daily tier).
+    """
+    if not (CF_ACCOUNT_ID and CF_API_TOKEN):
+        return False
+
+    img_prompt = (
+        f"Ultra-detailed dark cinematic horror illustration inspired by {orig_title}, "
+        "eerie shadowy monster silhouette in a dimly lit abandoned laboratory corridor, "
+        "dramatic red and cold cyan volumetric lighting, intense suspenseful atmosphere, "
+        "high contrast YouTube thumbnail composition, 16:9 widescreen, clean composition, "
+        "strictly no text, no letters, no logos, no watermarks"
+    )
+    try:
+        ai_p = ai_generate(
+            "Write a single vivid English image-generation prompt (under 55 words) for a terrifying, "
+            "high-CTR YouTube horror thumbnail artwork inspired by the given SCP/mystery video title. "
+            "Focus on dramatic lighting, eerie shadows, and cinematic composition. "
+            "MUST end with: '16:9 widescreen, no text, no letters, no watermarks'. Output ONLY the prompt.",
+            f"Video title: {orig_title}",
+            max_tokens=160,
+        )
+        if ai_p and len(ai_p) > 20:
+            img_prompt = ai_p.strip()
+    except Exception:
+        pass
+
+    print("Generating AI horror thumbnail artwork via Cloudflare Workers AI (flux-1-schnell)...")
+    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{CF_IMAGE_MODEL}"
+    headers = {
+        "Authorization": f"Bearer {CF_API_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    try:
+        r = requests.post(
+            url,
+            headers=headers,
+            json={"prompt": img_prompt[:1800], "steps": 6},
+            timeout=90,
+        )
+        if r.status_code != 200:
+            print(f"Cloudflare AI HTTP {r.status_code}: {r.text[:160]}")
+            return False
+
+        ctype = (r.headers.get("content-type") or "").lower()
+        if "application/json" in ctype:
+            b64_img = ((r.json().get("result") or {}).get("image")) or ""
+            if not b64_img:
+                return False
+            img_bytes = base64.b64decode(b64_img)
+        else:
+            img_bytes = r.content
+
+        tmp_raw = out_path + "_cf.png"
+        with open(tmp_raw, "wb") as f:
+            f.write(img_bytes)
+        try:
+            im = Image.open(tmp_raw).convert("RGB")
+            tw, th = 1280, 720
+            scale = max(tw / im.width, th / im.height)
+            nw, nh = int(round(im.width * scale)), int(round(im.height * scale))
+            im = im.resize((nw, nh), Image.LANCZOS)
+            left = (nw - tw) // 2
+            top = (nh - th) // 2
+            im = im.crop((left, top, left + tw, top + th))
+            im.save(out_path, "JPEG", quality=94)
+            print("Cloudflare AI horror background generated!")
+            return True
+        finally:
+            if os.path.exists(tmp_raw):
+                os.remove(tmp_raw)
+    except Exception as e:
+        print(f"Cloudflare AI thumbnail warning ({str(e)[:120]}), falling back to video frame...")
+        return False
+
+
+def _wrap_thumb_lines(draw, text, font, max_width, max_lines=2):
+    words = (text or "").split()
+    lines = []
+    cur = ""
+    for w in words:
+        test = (cur + " " + w).strip() if cur else w
+        box = draw.textbbox((0, 0), test, font=font, stroke_width=6)
+        if (box[2] - box[0]) <= max_width or not cur:
+            cur = test
+        else:
+            lines.append(cur)
+            cur = w
+            if len(lines) >= max_lines - 1:
+                break
+    if cur and len(lines) < max_lines:
+        lines.append(cur)
+    return lines
+
+
 def _draw_mixed_line(draw, x_start, y, text, si_font, en_font, fill, stroke_w=0, stroke_fill=(0, 0, 0, 255)):
     """Draw a line containing both Sinhala and ASCII/English runs with zero tofu boxes."""
     x_cur = x_start
