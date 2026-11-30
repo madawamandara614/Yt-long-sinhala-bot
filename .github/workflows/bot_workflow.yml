@@ -21,7 +21,7 @@ permissions:
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 100
 
     steps:
       - name: Checkout repository
