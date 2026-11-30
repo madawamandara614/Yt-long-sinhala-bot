@@ -984,7 +984,7 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=4096):
                 "generationConfig": {"maxOutputTokens": max_tokens},
             }
             try:
-                r = requests.post(endpoint, headers=headers, json=payload, timeout=120)
+                r = requests.post(endpoint, headers=headers, json=payload, timeout=55)
                 if r.status_code == 429:
                     last_err = f"{model} rate-limited (429)"
                     _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
@@ -1123,7 +1123,7 @@ def sinhala_phonetic_cleanup(text):
 # Continuous Natural Sinhala Storytelling + Proofreading Engine
 # ==================================================================
 
-def group_segments_into_chapters(segments, total_video_sec, chapter_sec=95.0):
+def group_segments_into_chapters(segments, total_video_sec, chapter_sec=180.0):
     """
     Divide the original video into ~95-second chronological scenes (using original
     video timestamps, NOT sped-up timestamps) so each scene's Sinhala narration
@@ -1140,7 +1140,7 @@ def group_segments_into_chapters(segments, total_video_sec, chapter_sec=95.0):
             }
         ]
 
-    num_chapters = max(1, min(14, int(round(total_video_sec / chapter_sec)) or 1))
+    num_chapters = max(1, min(6, int(round(total_video_sec / chapter_sec)) or 1))
     span = max(total_video_sec / num_chapters, 20.0)
     chapters = [
         {"index": i, "start": i * span, "end": min((i + 1) * span, total_video_sec), "texts": []}
@@ -1270,7 +1270,10 @@ def write_continuous_sinhala_story(chapters, title):
                 pass
 
         if script:
-            script = polish_sinhala_for_tts(script)
+            if re.search(r"[A-Za-z0-9]", script):
+                script = polish_sinhala_for_tts(script)
+            else:
+                script = sinhala_phonetic_cleanup(script)
         else:
             script = (
                 "මේ අවස්ථාවේදී පරිසරය තවත් අඳුරු වෙමින් අමුතු දෙයක් සිද්ධ වෙන්න පටන් ගත්තා."
@@ -1348,7 +1351,7 @@ def synthesize_gemini_38_tts(clean_text, raw_out_mp3):
                 },
             }
             try:
-                r = requests.post(endpoint, headers=headers, json=payload, timeout=120)
+                r = requests.post(endpoint, headers=headers, json=payload, timeout=55)
                 if r.status_code == 429:
                     last_err = f"{model} rate-limited (429)"
                     _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
@@ -1718,7 +1721,7 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     if not segments:
         segments = transcribe_long_audio_groq(video, wd)
 
-    chapters = group_segments_into_chapters(segments, dur, chapter_sec=95.0)
+    chapters = group_segments_into_chapters(segments, dur, chapter_sec=180.0)
     print(f"Video ({dur:.0f}s) split into {len(chapters)} locked scenes. Writing continuous Sinhala story...")
     story_chapters = write_continuous_sinhala_story(chapters, title)
 
