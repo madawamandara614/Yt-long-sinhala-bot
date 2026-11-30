@@ -1535,35 +1535,68 @@ def _sanitize_youtube_text(text, max_len):
     return cleaned[:max_len].strip()
 
 
+def _has_sinhala(text):
+    return bool(re.search(r"[\u0D80-\u0DFF]", text or ""))
+
+
 def generate_youtube_metadata(orig_title):
-    fallback_title = _sanitize_youtube_text(f"{orig_title} | සිංහල භයානක කතා", 95)
+    """
+    Generate a viral, curiosity-gap SINHALA-FIRST YouTube title, a punchy 2-line
+    Sinhala thumbnail hook, description, and tags — NEVER falling back to a plain English title!
+    """
+    scp_top, scp_num = _extract_scp_code(orig_title, "")
+    scp_tag = f"{scp_top}-{scp_num}" if scp_num != "FILE" else "SCP"
+
+    fallback_hook = "මේ භයානක අභිරහස ඇහුවොත් ඇඟ හිරිවැටෙනවා!"
+    fallback_title = _sanitize_youtube_text(f"{fallback_hook} | {scp_tag} සිංහල කතාව", 95)
     fallback_desc = _sanitize_youtube_text(
-        f"{orig_title}\n\n"
+        f"{fallback_hook}\n\n"
+        f"මුල් මාතෘකාව: {orig_title}\n"
         "මෙම භයානක අභිරහස් කතාව අවසානය තෙක්ම බලන්න!\n"
-        "තවත් මෙවැනි අභිරහස් හා භයානක කතා සඳහා Subscribe කරන්න.\n\n"
-        "#SinhalaHorror #SCP #Mystery #HorrorStory #SriLanka",
+        "තවත් මෙවැනි අභිරහස් හා භයානක කතා සඳහා Dark Files LK Subscribe කරන්න.\n\n"
+        "#DarkFilesLK #SCPSinhala #SinhalaHorror #Mystery #HorrorStory #SriLanka",
         4800,
     )
-    fallback_tags = ["Sinhala Horror", "SCP Sinhala", "Mystery", "Horror Story", "Sri Lanka"]
+    fallback_tags = ["Dark Files LK", "SCP Sinhala", "Sinhala Horror", scp_tag, "Mystery", "Sri Lanka"]
+
+    sys_prompt = (
+        "You are a viral Sri Lankan Sinhala Horror & SCP YouTube strategist (like SN Studio).\n"
+        "Given an English SCP video title, create a high-CTR, curiosity-gap SINHALA title and thumbnail hook.\n"
+        "STRICT RULES:\n"
+        "1. 'title' MUST start with an irresistible, scary SINHALA sentence (in Sinhala script!) and end with ' | SCP-XXX'. "
+        "Example: 'මිනිස්සුන්ගේ ඇඟ ඇතුළේ ජීවත් වෙන මස් කන සතා! | SCP-1027' or 'මේ ෆ්‍රිජ් එකේ ඇඳපු චිත්‍ර දිහා බැලුවොත් වෙන දේ! | SCP-683'. "
+        "NEVER start with English words, NEVER use emojis at the start, keep under 85 characters.\n"
+        "2. 'thumb_hook' MUST be a short, punchy 5-to-8 word SINHALA curiosity hook for the thumbnail top banner "
+        "(pure Sinhala script, NO English words, NO emojis, e.g. 'මේ ෆ්‍රිජ් එකේ චිත්‍ර දිහා බැලුවොත් වෙන දේ!').\n"
+        "3. 'description' MUST be a 3-4 line engaging Sinhala description + 8 hashtags (#DarkFilesLK #SCPSinhala ...).\n"
+        '4. Return ONLY valid JSON: {"title": "...", "thumb_hook": "...", "description": "...", "tags": [...]}'
+    )
+
     try:
-        raw = ai_generate(
-            "You are a Sri Lankan YouTube horror channel SEO expert. "
-            "Given an English SCP/horror video title, return ONLY valid JSON:\n"
-            '{"title": "catchy, grammatically correct Sinhala horror YouTube title under 85 characters", '
-            '"description": "engaging 3-4 line natural Sinhala horror YouTube description + 8 hashtags", '
-            '"tags": ["tag1", "tag2", "tag3", "tag4", "tag5"]}\n'
-            "Do NOT use '<' or '>' characters anywhere.",
-            f"Original title: {orig_title}",
-            max_tokens=500,
-        )
+        raw = ai_generate(sys_prompt, f"Original English SCP title: {orig_title}", max_tokens=600)
         m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
         parsed = json.loads(m.group(0) if m else raw)
-        yt_title = _sanitize_youtube_text(parsed.get("title") or fallback_title, 95)
+
+        raw_title = re.sub(r"^[\W_]+", "", _sanitize_youtube_text(parsed.get("title") or "", 95)).strip()
+        raw_hook = _sanitize_youtube_text(parsed.get("thumb_hook") or "", 70)
         yt_desc = _sanitize_youtube_text(parsed.get("description") or fallback_desc, 4800)
         yt_tags = [str(t)[:30] for t in (parsed.get("tags") or fallback_tags)[:10] if str(t).strip()]
-        return yt_title, yt_desc, yt_tags or fallback_tags
-    except Exception:
-        return fallback_title, fallback_desc, fallback_tags
+
+        # Guarantee Sinhala script in both title and thumbnail hook (never plain English!)
+        yt_title = raw_title if _has_sinhala(raw_title) else fallback_title
+        if scp_tag not in yt_title and len(yt_title) + len(scp_tag) + 3 <= 98:
+            yt_title = f"{yt_title} | {scp_tag}"
+
+        thumb_hook = raw_hook if _has_sinhala(raw_hook) else yt_title.split("|")[0].strip()
+        if not _has_sinhala(thumb_hook):
+            thumb_hook = fallback_hook
+
+        print(f"Generated Sinhala Title: {yt_title}")
+        print(f"Generated Thumbnail Hook: {thumb_hook}")
+        return yt_title, yt_desc, (yt_tags or fallback_tags), thumb_hook
+    except Exception as e:
+        print(f"Metadata AI fallback note: {str(e)[:120]}")
+        return fallback_title, fallback_desc, fallback_tags, fallback_hook
 
 
 # ==================================================================
@@ -1932,7 +1965,7 @@ def _extract_scp_code(orig_title, yt_title):
     return "SCP", "FILE"
 
 
-def make_thumb(video, thumb_path, title="භයානක අභිරහස් කතාව", orig_title=None):
+def make_thumb(video, thumb_path, title="භයානක අභිරහස් කතාව", orig_title=None, thumb_hook=None):
     """
     Generate a high-CTR 1280x720 Sri Lankan SCP YouTube Thumbnail:
     - Top solid black header band with bold 2-line white Sinhala hook + yellow English subtitle
@@ -2057,7 +2090,7 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         # 2. Top-Right Bold 2-Line White Sinhala Headline (centered in x = 335..1245)
         right_x0, right_x1 = 335, w - 35
         right_w = right_x1 - right_x0
-        clean_si = re.sub(r"#\S+", "", title or "").split("|")[0].strip()
+        clean_si = re.sub(r"#\S+", "", (thumb_hook or title or "")).split("|")[0].strip()
         if not clean_si:
             clean_si = "භයානක අභිරහස් කතාව අවසානය දක්වා බලන්න"
 
@@ -2085,8 +2118,8 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         hw = _measure_mixed_width(d, hook_text, bar_si_font, bar_en_font)
         pad_x = 34
         bar_w = min(w - 160, hw + pad_x * 2)
-        bx0 = (w - bar_w) // 2
-        by0 = h - 68
+        bx0 = max(40, (w - bar_w) // 2 - 45)
+        by0 = h - 72
         d.rounded_rectangle([bx0, by0, bx0 + bar_w, h - 14], radius=8, fill=(0, 0, 0, 232))
         _draw_mixed_line(
             d,
@@ -2258,11 +2291,11 @@ def process(vid, skip_upload=False):
         prepare_cookies_file(wd)
         src = os.path.join(wd, "in.mp4")
         orig_title = download_video(vid, src)
-        yt_title, yt_desc, yt_tags = generate_youtube_metadata(orig_title)
+        yt_title, yt_desc, yt_tags, thumb_hook = generate_youtube_metadata(orig_title)
         out = os.path.join(wd, "out.mp4")
         thumb = os.path.join(wd, "thumb.jpg")
         final_edit(vid, src, out, wd, title=orig_title)
-        make_thumb(out, thumb, title=yt_title, orig_title=orig_title)
+        make_thumb(out, thumb, title=yt_title, orig_title=orig_title, thumb_hook=thumb_hook)
 
         if skip_upload:
             local_out = f"output_{vid}.mp4"
