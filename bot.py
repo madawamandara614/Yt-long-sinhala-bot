@@ -6,6 +6,7 @@ import json
 import time
 import math
 import base64
+import random
 import shutil
 import socket
 import asyncio
@@ -13,7 +14,7 @@ import tempfile
 import subprocess
 import xml.etree.ElementTree as ET
 import requests
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 # Ensure live unbuffered logs on GitHub Actions
 if hasattr(sys.stdout, "reconfigure"):
@@ -123,6 +124,13 @@ GEMINI_TTS_STYLE = os.getenv(
     "Deep, calm, suspenseful, slightly eerie Sinhala male horror storyteller with natural human pacing",
 ).strip()
 TTS_ENGINE = os.getenv("TTS_ENGINE", "gemini").strip().lower()       # "gemini" (primary + edge fallback) or "edge"
+GEMINI_TTS_ROUNDS = int(os.getenv("GEMINI_TTS_ROUNDS", "3"))         # retry rounds (with back-off) per voice chunk
+# Gemini-voice-ONLY mode: NEVER use Edge/gTTS. If Gemini voice keeps failing the video is
+# aborted (not uploaded, not marked done) and retried on the next run, so you never get a
+# half-Gemini / half-other-voice video or silent gaps.
+GEMINI_TTS_ONLY = os.getenv("GEMINI_TTS_ONLY", "true").lower() == "true"
+GEMINI_TTS_ONLY_ROUNDS = int(os.getenv("GEMINI_TTS_ONLY_ROUNDS", "6"))
+TTS_CHUNK_CHARS = int(os.getenv("TTS_CHUNK_CHARS", "900"))           # bigger chunks = fewer TTS requests
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 RAPIDAPI_KEY = os.getenv("RAPIDAPI_KEY", "").strip()
@@ -163,7 +171,18 @@ VOICE_RATE = os.getenv("TTS_RATE", "-4%").strip()
 SPOOKY_AUDIO_FX = os.getenv("SPOOKY_AUDIO_FX", "true").lower() == "true"
 ADD_DARK_AMBIENCE = os.getenv("ADD_DARK_AMBIENCE", "true").lower() == "true"
 
+# Initial guess for narrator speed. It is AUTO-CALIBRATED after every scene
+# (measured from the real generated voice), so narration length matches the video.
 WORDS_PER_SECOND = float(os.getenv("WORDS_PER_SECOND", "2.15"))
+
+# Scene splitting: shorter scenes = narration stays tightly locked to the visuals
+CHAPTER_SEC = float(os.getenv("CHAPTER_SEC", "90"))
+MAX_CHAPTERS = int(os.getenv("MAX_CHAPTERS", "24"))
+
+# Sync limits
+MIN_VIDEO_SPEED = float(os.getenv("MIN_VIDEO_SPEED", "0.80"))   # slowest video slow-down allowed
+MAX_VIDEO_SPEED = float(os.getenv("MAX_VIDEO_SPEED", "1.25"))   # fastest video speed-up allowed
+MAX_VOICE_TEMPO = float(os.getenv("MAX_VOICE_TEMPO", "1.12"))   # max voice speed-up if narration too long
 
 INTRO_TEXT = os.getenv(
     "INTRO_TEXT",
@@ -190,6 +209,7 @@ _CLOUD_ENV_READY = False
 _TEMP_COOKIE_PATH = None
 _GEMINI_KEY_IDX = 0
 _GEMINI_TTS_DISABLED = False
+_TTS_STYLE_FIELD_OK = True
 
 
 # ==================================================================
@@ -381,6 +401,21 @@ def silent_audio(path, seconds=0.4):
             "-c:a", "libmp3lame", "-b:a", "128k", path,
         ],
         timeout=60,
+    )
+
+
+def _concat_audio(files, out_path, list_path):
+    """Concat audio files (re-encoded to a clean 44.1k stereo mp3)."""
+    with open(list_path, "w", encoding="utf-8") as cf:
+        for fp in files:
+            safe_fp = fp.replace("'", "'\\''")
+            cf.write(f"file '{safe_fp}'\n")
+    run(
+        [
+            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_path,
+            "-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k", out_path,
+        ],
+        timeout=300,
     )
 
 
@@ -962,7 +997,16 @@ def transcribe_long_audio_groq(video_path, wd):
 # AI Storyteller: Gemini API (Primary — Best Sinhala) -> Groq Fallback
 # ==================================================================
 
-def gemini_generate(system_prompt, user_prompt, max_tokens=4096):
+def _trim_to_last_sentence(text):
+    """If the model got cut off (MAX_TOKENS), drop the broken last sentence."""
+    t = (text or "").rstrip()
+    cut = max(t.rfind("."), t.rfind("!"), t.rfind("?"))
+    if cut > len(t) * 0.4:
+        return t[: cut + 1].strip()
+    return t
+
+
+def gemini_generate(system_prompt, user_prompt, max_tokens=8192):
     global _GEMINI_KEY_IDX
     if not GEMINI_API_KEYS:
         raise Exception("GEMINI_API_KEY is not set.")
@@ -984,7 +1028,7 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=4096):
                 "generationConfig": {"maxOutputTokens": max_tokens},
             }
             try:
-                r = requests.post(endpoint, headers=headers, json=payload, timeout=55)
+                r = requests.post(endpoint, headers=headers, json=payload, timeout=90)
                 if r.status_code == 429:
                     last_err = f"{model} rate-limited (429)"
                     _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
@@ -996,12 +1040,17 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=4096):
                 data = r.json()
                 candidates = data.get("candidates") or []
                 if candidates:
-                    parts = (candidates[0].get("content") or {}).get("parts") or []
+                    cand = candidates[0]
+                    parts = (cand.get("content") or {}).get("parts") or []
                     text = "".join(p.get("text", "") for p in parts).strip()
                     if text:
+                        if str(cand.get("finishReason") or "").upper() == "MAX_TOKENS":
+                            print("   [warn] Gemini output hit token limit — trimming to last full sentence.")
+                            text = _trim_to_last_sentence(text)
                         _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
                         print(f"   [AI Engine: Gemini {model}]")
                         return text
+                    last_err = f"{model} empty text (finish={cand.get('finishReason')})"
             except Exception as e:
                 last_err = str(e)
 
@@ -1044,7 +1093,7 @@ def groq_chat(system_prompt, user_prompt, max_tokens=3000):
     raise Exception(f"All Groq models failed: {last_err}")
 
 
-def ai_generate(system_prompt, user_prompt, max_tokens=4096):
+def ai_generate(system_prompt, user_prompt, max_tokens=8192):
     if GEMINI_API_KEYS:
         try:
             return gemini_generate(system_prompt, user_prompt, max_tokens=max_tokens)
@@ -1070,6 +1119,13 @@ _SINHALA_DIGIT_MAP = {
     "7": "හත",
     "8": "අට",
     "9": "නවය",
+}
+
+_SINHALA_LETTER_MAP = {
+    "A": "ඒ", "B": "බී", "C": "සී", "D": "ඩී", "E": "ඊ", "F": "එෆ්", "G": "ජී",
+    "H": "එච්", "I": "අයි", "J": "ජේ", "K": "කේ", "L": "එල්", "M": "එම්",
+    "N": "එන්", "O": "ඕ", "P": "පී", "Q": "කියු", "R": "ආර්", "S": "එස්",
+    "T": "ටී", "U": "යූ", "V": "වී", "W": "ඩබල්යූ", "X": "එක්ස්", "Y": "වයි", "Z": "සෙඩ්",
 }
 
 _COMMON_PHONETIC_TERMS = [
@@ -1112,7 +1168,18 @@ def sinhala_phonetic_cleanup(text):
     for pattern, repl in _COMMON_PHONETIC_TERMS:
         t = re.sub(pattern, repl, t, flags=re.IGNORECASE)
 
+    # LAST-RESORT safety net: the Sinhala TTS voices silently SKIP any English letter / digit,
+    # which was one cause of "voice missing in some places". Convert what is left.
+    t = re.sub(
+        r"\b[A-Z]{2,6}\b",
+        lambda m: " ".join(_SINHALA_LETTER_MAP.get(c, "") for c in m.group(0)),
+        t,
+    )
+    t = re.sub(r"\d+", lambda m: " ".join(_SINHALA_DIGIT_MAP[d] for d in m.group(0)), t)
+    t = re.sub(r"[A-Za-z]+", " ", t)
+
     t = re.sub(r"\s*[—–\-]+\s*", ", ", t)
+    t = re.sub(r"[ \t]{2,}", " ", t)
     t = re.sub(r"\s+,", ",", t)
     t = re.sub(r",{2,}", ",", t)
     t = re.sub(r"\n{3,}", "\n\n", t)
@@ -1123,36 +1190,35 @@ def sinhala_phonetic_cleanup(text):
 # Continuous Natural Sinhala Storytelling + Proofreading Engine
 # ==================================================================
 
-def group_segments_into_chapters(segments, total_video_sec, chapter_sec=180.0):
+def group_segments_into_chapters(segments, total_video_sec, chapter_sec=None):
     """
-    Divide the original video into ~95-second chronological scenes (using original
-    video timestamps, NOT sped-up timestamps) so each scene's Sinhala narration
-    stays tightly locked to the exact visuals happening in that scene.
+    Divide the original video into short chronological scenes (CHAPTER_SEC, default 90s, using
+    ORIGINAL video timestamps) so each scene's Sinhala narration stays tightly locked to the
+    exact visuals happening in that scene. Short scenes also keep every AI call small enough
+    to never get cut off in the middle of a sentence.
     """
-    if not segments:
-        return [
-            {
-                "index": 0,
-                "start": 0.0,
-                "end": max(total_video_sec, 10.0),
-                "duration": max(total_video_sec, 10.0),
-                "text": "",
-            }
-        ]
+    chapter_sec = chapter_sec or CHAPTER_SEC
+    total = max(float(total_video_sec), 10.0)
 
-    num_chapters = max(1, min(6, int(round(total_video_sec / chapter_sec)) or 1))
-    span = max(total_video_sec / num_chapters, 20.0)
+    n = max(1, int(round(total / chapter_sec)) or 1)
+    n = min(n, MAX_CHAPTERS)
+    n = max(1, min(n, int(total // 20) or 1))   # never make a scene shorter than ~20s
+    span = total / n
+
+    if not segments:
+        print("WARNING: no transcript found — narration will be generic. Set GROQ_API_KEY for Whisper fallback.")
+
     chapters = [
-        {"index": i, "start": i * span, "end": min((i + 1) * span, total_video_sec), "texts": []}
-        for i in range(num_chapters)
+        {"index": i, "start": i * span, "end": (total if i == n - 1 else (i + 1) * span), "texts": []}
+        for i in range(n)
     ]
 
-    for seg in segments:
+    for seg in segments or []:
         s_start = float(seg.get("start", 0.0))
         txt = (seg.get("text") or "").strip()
         if not txt:
             continue
-        idx = min(num_chapters - 1, max(0, int(s_start // span)))
+        idx = min(n - 1, max(0, int(s_start // span)))
         chapters[idx]["texts"].append(txt)
 
     result = []
@@ -1186,7 +1252,7 @@ def polish_sinhala_for_tts(raw_script):
         "4. හුස්ම ගන්න තැන්වලට කොමා (,) සහ තිත් (.) නිවැරදිව යොදන්න. අමතර සටහන් කිසිවක් නොදා සංස්කරණය කළ සිංහල පෙළ පමණක් දෙන්න."
     )
     try:
-        polished = gemini_generate(editor_system, raw_script, max_tokens=4096)
+        polished = gemini_generate(editor_system, raw_script, max_tokens=8192)
         if polished and len(polished.split()) >= int(len(raw_script.split()) * 0.7):
             return sinhala_phonetic_cleanup(polished)
     except Exception as e:
@@ -1195,98 +1261,132 @@ def polish_sinhala_for_tts(raw_script):
     return sinhala_phonetic_cleanup(raw_script)
 
 
-def write_continuous_sinhala_story(chapters, title):
+_SCENE_SYSTEM_PROMPT = (
+    "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය යූටියුබ් භයානක හා අභිරහස් කතා (Horror / SCP Mystery) "
+    "කියන දක්ෂ සිංහල කථිකයෙකි.\n\n"
+    "ඉතා වැදගත් නීති:\n"
+    "1. 100% නිවැරදි, පැහැදිලි, ස්වභාවික ශ්‍රී ලාංකික කථන සිංහල (Spoken Sinhala) භාවිතා කරන්න. "
+    "'වුණා', 'කළා', 'තිබුණා', 'හැබැයි ඊට පස්සේ...', 'ඇත්තටම එතන වුණේ...' ලෙස මිනිසෙක් කතාවක් කියන රටාවෙන් ලියන්න.\n"
+    "2. මෙම කොටසේ ලබා දී ඇති ඉංග්‍රීසි පිටපතේ සිදුවීම් පමණක් අනුපිළිවෙළට විස්තර කරන්න — ඉදිරි සිදුවීම් හෝ වෙනත් කතා අනුමාන කර එකතු කරන්න එපා (වීඩියෝවේ පෙනෙන දර්ශන සමඟ හරියටම ගැළපීමට මෙය අත්‍යවශ්‍යයි).\n"
+    "3. ඉංග්‍රීසි අකුරු (A-Z) සහ ඉලක්කම් (0-9) කිසිසේත්ම භාවිතා කරන්න එපා! "
+    "සෑම ඉංග්‍රීසි නමක්ම, SCP අංකයක්ම, සහ ඉලක්කමක්ම සිංහල උච්චාරණයෙන්ම ලියන්න.\n"
+    "4. ඉල්ලා ඇති වචන ගණනට (target words) ඉතා ආසන්නව ලියන්න — ඕනෑවට වඩා කෙටි හෝ දිග කරන්න එපා.\n"
+    "5. Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් ඉවත් කරන්න.\n"
+    "6. ඉමෝජි, තරු ලකුණු (*), මාතෘකා, හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා.\n"
+    "7. සෑම වාක්‍යයක්ම සම්පූර්ණ කර තිත (.) ගසා අවසන් කරන්න — වාක්‍යයක් මැදදී නතර කරන්න එපා."
+)
+
+
+def write_scene_script(ch, idx, total_chapters, title, prev_tail, wps, reserved_sec=0.0):
     """
-    Write seamless spoken Sinhala narration for each chronological scene chapter.
-    Each chapter strictly narrates ONLY the events in its own video timeframe [start, end],
-    while smoothly continuing from the previous chapter's last sentence so story flow
-    and visual scene sync stay 100% locked together.
+    Write seamless spoken Sinhala narration for ONE chronological scene.
+    `wps` is the live-calibrated narrator speed (words/second) and `reserved_sec` is the time
+    already taken by intro/outro voice inside this scene, so narration length fits the visuals.
     """
-    system_prompt = (
-        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය යූටියුබ් භයානක හා අභිරහස් කතා (Horror / SCP Mystery) "
-        "කියන දක්ෂ සිංහල කථිකයෙකි.\n\n"
-        "ඉතා වැදගත් නීති:\n"
-        "1. 100% නිවැරදි, පැහැදිලි, ස්වභාවික ශ්‍රී ලාංකික කථන සිංහල (Spoken Sinhala) භාවිතා කරන්න. "
-        "'වුණා', 'කළා', 'තිබුණා', 'හැබැයි ඊට පස්සේ...', 'ඇත්තටම එතන වුණේ...' ලෙස මිනිසෙක් කතාවක් කියන රටාවෙන් ලියන්න.\n"
-        "2. මෙම කොටසේ ලබා දී ඇති ඉංග්‍රීසි පිටපතේ සිදුවීම් පමණක් අනුපිළිවෙළට විස්තර කරන්න — ඉදිරි සිදුවීම් හෝ වෙනත් කතා අනුමාන කර එකතු කරන්න එපා (වීඩියෝවේ පෙනෙන දර්ශන සමඟ හරියටම ගැළපීමට මෙය අත්‍යවශ්‍යයි).\n"
-        "3. ඉංග්‍රීසි අකුරු (A-Z) සහ ඉලක්කම් (0-9) කිසිසේත්ම භාවිතා කරන්න එපා! "
-        "සෑම ඉංග්‍රීසි නමක්ම, SCP අංකයක්ම, සහ ඉලක්කමක්ම සිංහල උච්චාරණයෙන්ම ලියන්න.\n"
-        "4. ඉල්ලා ඇති වචන ගණනට (target words) ඉතා ආසන්නව ලියන්න — ඕනෑවට වඩා කෙටි හෝ දිග කරන්න එපා.\n"
-        "5. Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් ඉවත් කරන්න.\n"
-        "6. ඉමෝජි, තරු ලකුණු (*), මාතෘකා, හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා."
-    )
+    part_num = idx + 1
+    avail = max(ch["duration"] - reserved_sec, 8.0)
+    target_words = max(22, int(avail * wps))
+    min_words = int(target_words * 0.85)
 
-    total_chapters = len(chapters)
-    prev_tail = ""
-    story_chapters = []
-
-    for idx, ch in enumerate(chapters):
-        target_words = max(25, int(ch["duration"] * WORDS_PER_SECOND))
-        min_words = int(target_words * 0.80)
-        part_num = idx + 1
-
-        if part_num == 1:
-            flow_note = "මෙය කතාවේ ආරම්භක දර්ශනයයි. ප්‍රේක්ෂකයා ඇද බැඳ ගන්නා ලෙස කතාව කෙලින්ම පටන් ගන්න."
-        elif part_num == total_chapters:
-            flow_note = (
-                f"පෙර දර්ශනය අවසන් වූයේ මෙසේය: \"{prev_tail}\"\n"
-                "එතැනින්ම කතාව දිගටම ගෙනගොස්, අවසාන දර්ශනයට ගැළපෙන තියුණු අවසානයක් දෙන්න."
-            )
-        else:
-            flow_note = (
-                f"පෙර දර්ශනය අවසන් වූයේ මෙසේය: \"{prev_tail}\"\n"
-                "නැවත හැඳින්වීමක් නැතුව එතැනින්ම මේ දර්ශනයේ සිදුවීම් ස්වභාවිකව ඉදිරියට කියන්න."
-            )
-
-        src_text = ch["text"][:5000] if ch["text"] else f"Describe the eerie visual moment in: {title}"
-
-        user_prompt = (
-            f"Video Title: {title}\n"
-            f"Scene {part_num} of {total_chapters} (Video window: {int(ch['start'])}s to {int(ch['end'])}s)\n"
-            f"Target Length: {min_words} to {target_words} Sinhala words.\n"
-            f"{flow_note}\n\n"
-            f"Exact English Transcript for THIS scene ONLY:\n{src_text}\n\n"
-            "Write ONLY pure spoken Sinhala narration matching THIS scene (ZERO English letters, ZERO digits):"
+    if part_num == 1:
+        flow_note = "මෙය කතාවේ ආරම්භක දර්ශනයයි. ප්‍රේක්ෂකයා ඇද බැඳ ගන්නා ලෙස කතාව කෙලින්ම පටන් ගන්න."
+    elif part_num == total_chapters:
+        flow_note = (
+            f"පෙර දර්ශනය අවසන් වූයේ මෙසේය: \"{prev_tail}\"\n"
+            "එතැනින්ම කතාව දිගටම ගෙනගොස්, අවසාන දර්ශනයට ගැළපෙන තියුණු අවසානයක් දෙන්න."
+        )
+    else:
+        flow_note = (
+            f"පෙර දර්ශනය අවසන් වූයේ මෙසේය: \"{prev_tail}\"\n"
+            "නැවත හැඳින්වීමක් නැතුව එතැනින්ම මේ දර්ශනයේ සිදුවීම් ස්වභාවිකව ඉදිරියට කියන්න."
         )
 
+    src_text = ch["text"][:9000] if ch["text"] else f"Describe the eerie visual moment in: {title}"
+
+    user_prompt = (
+        f"Video Title: {title}\n"
+        f"Scene {part_num} of {total_chapters} (Video window: {int(ch['start'])}s to {int(ch['end'])}s)\n"
+        f"Target Length: {min_words} to {target_words} Sinhala words.\n"
+        f"{flow_note}\n\n"
+        f"Exact English Transcript for THIS scene ONLY:\n{src_text}\n\n"
+        "Write ONLY pure spoken Sinhala narration matching THIS scene (ZERO English letters, ZERO digits):"
+    )
+
+    raw = ""
+    for attempt in range(2):
         try:
-            script = sinhala_phonetic_cleanup(ai_generate(system_prompt, user_prompt, max_tokens=2400))
+            raw = ai_generate(_SCENE_SYSTEM_PROMPT, user_prompt, max_tokens=8192)
+            if raw and raw.strip():
+                break
         except Exception as e:
-            print(f"Scene {part_num} script warning: {str(e)[:120]}")
-            script = ""
+            print(f"Scene {part_num} script warning (try {attempt + 1}): {str(e)[:120]}")
+            time.sleep(2.0)
 
-        word_count = len(script.split())
-        if script and word_count < int(target_words * 0.70) and target_words >= 55:
-            try:
-                expand_prompt = (
-                    f"පහත සිංහල දර්ශන විස්තරය දැනට වචන {word_count} ක් පමණයි. මෙම දර්ශනයේ සිදුවීම් පමණක් තව ටිකක් පැහැදිලිව විස්තර කර "
-                    f"වචන {target_words} ක් පමණ වෙනකම් ස්වභාවික කථන සිංහලෙන් සම්පූර්ණ කරන්න (ඉංග්‍රීසි අකුරු/ඉලක්කම් එපා).\n\n"
-                    f"Scene transcript:\n{src_text[:3500]}\n\nCurrent draft:\n{script}"
-                )
-                expanded = sinhala_phonetic_cleanup(ai_generate(system_prompt, expand_prompt, max_tokens=2400))
-                if len(expanded.split()) > word_count:
-                    script = expanded
-            except Exception:
-                pass
+    if raw and re.search(r"[A-Za-z0-9]", raw):
+        script = polish_sinhala_for_tts(raw)          # converts leftover English/digits properly
+    else:
+        script = sinhala_phonetic_cleanup(raw)
 
-        if script:
-            if re.search(r"[A-Za-z0-9]", script):
-                script = polish_sinhala_for_tts(script)
-            else:
-                script = sinhala_phonetic_cleanup(script)
-        else:
-            script = (
-                "මේ අවස්ථාවේදී පරිසරය තවත් අඳුරු වෙමින් අමුතු දෙයක් සිද්ධ වෙන්න පටන් ගත්තා."
+    word_count = len(script.split())
+    if script and word_count < int(target_words * 0.70) and target_words >= 55:
+        try:
+            expand_prompt = (
+                f"පහත සිංහල දර්ශන විස්තරය දැනට වචන {word_count} ක් පමණයි. මෙම දර්ශනයේ සිදුවීම් පමණක් තව ටිකක් පැහැදිලිව විස්තර කර "
+                f"වචන {target_words} ක් පමණ වෙනකම් ස්වභාවික කථන සිංහලෙන් සම්පූර්ණ කරන්න (ඉංග්‍රීසි අකුරු/ඉලක්කම් එපා).\n\n"
+                f"Scene transcript:\n{src_text[:3500]}\n\nCurrent draft:\n{script}"
             )
+            expanded_raw = ai_generate(_SCENE_SYSTEM_PROMPT, expand_prompt, max_tokens=8192)
+            expanded = sinhala_phonetic_cleanup(expanded_raw)
+            if len(expanded.split()) > word_count:
+                script = expanded
+        except Exception:
+            pass
 
-        print(f" - Scene {part_num}/{total_chapters} [{int(ch['start'])}s-{int(ch['end'])}s]: {len(script.split())} Sinhala words (target ~{target_words}).")
-        story_chapters.append(script)
+    if not script:
+        script = "මේ අවස්ථාවේදී පරිසරය තවත් අඳුරු වෙමින් අමුතු දෙයක් සිද්ධ වෙන්න පටන් ගත්තා."
 
-        sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", script) if s.strip()]
-        prev_tail = " ".join(sents[-2:])[-300:] if sents else script[-220:]
-        time.sleep(0.8)
+    print(
+        f" - Scene {part_num}/{total_chapters} [{int(ch['start'])}s-{int(ch['end'])}s]: "
+        f"{len(script.split())} Sinhala words (target ~{target_words}, wps={wps:.2f})."
+    )
+    return script
 
-    return story_chapters
+
+def _split_sentences(text):
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+", text or "") if s.strip()]
+
+
+def _hard_split(s, max_chars):
+    """Split an over-long sentence on commas / spaces so no TTS chunk exceeds max_chars."""
+    if len(s) <= max_chars:
+        return [s]
+    pieces = [p.strip() for p in re.split(r"(?<=,)\s+", s) if p.strip()]
+    out = []
+    buf = ""
+    for p in pieces:
+        if len(p) > max_chars:
+            if buf:
+                out.append(buf)
+                buf = ""
+            words = p.split()
+            wb = ""
+            for w in words:
+                if wb and len(wb) + len(w) + 1 > max_chars:
+                    out.append(wb)
+                    wb = w
+                else:
+                    wb = (wb + " " + w).strip() if wb else w
+            if wb:
+                out.append(wb)
+            continue
+        if buf and len(buf) + len(p) + 1 > max_chars:
+            out.append(buf)
+            buf = p
+        else:
+            buf = (buf + " " + p).strip() if buf else p
+    if buf:
+        out.append(buf)
+    return out
 
 
 def _split_into_tts_paragraphs(text, max_chars=680):
@@ -1296,129 +1396,235 @@ def _split_into_tts_paragraphs(text, max_chars=680):
         if len(p) <= max_chars:
             chunks.append(p)
         else:
-            sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", p) if s.strip()]
             buf = ""
-            for s in sents:
-                if buf and (len(buf) + len(s) + 1) > max_chars:
-                    chunks.append(buf.strip())
-                    buf = s
-                else:
-                    buf = (buf + " " + s).strip() if buf else s
+            for s in _split_sentences(p):
+                for piece in _hard_split(s, max_chars):
+                    if buf and (len(buf) + len(piece) + 1) > max_chars:
+                        chunks.append(buf.strip())
+                        buf = piece
+                    else:
+                        buf = (buf + " " + piece).strip() if buf else piece
             if buf:
                 chunks.append(buf.strip())
     return chunks
 
 
 # ==================================================================
-# Primary AI Voice: Gemini 3.8 Flash TTS (Free Tier) -> Edge-TTS Fallback
+# Primary AI Voice: Gemini TTS (Free Tier) -> Edge-TTS Fallback
+# (validated + retried so voice never silently disappears or gets cut)
 # ==================================================================
 
-def synthesize_gemini_38_tts(clean_text, raw_out_mp3):
-    global _GEMINI_KEY_IDX, _GEMINI_TTS_DISABLED
-    if _GEMINI_TTS_DISABLED or not GEMINI_API_KEYS:
+def _pcm_rate_from_mime(mime):
+    m = re.search(r"rate=(\d+)", mime or "")
+    return int(m.group(1)) if m else 24000
+
+
+def _gemini_tts_request(text, model, key):
+    """One TTS API call. Returns (audio_bytes, mime, err)."""
+    global _TTS_STYLE_FIELD_OK
+    endpoint = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{model}:generateContent"
+    )
+    headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+    part = {"text": text}
+    if _TTS_STYLE_FIELD_OK and GEMINI_TTS_STYLE:
+        part["speechMetadata"] = {"style": GEMINI_TTS_STYLE}
+    payload = {
+        "contents": [{"role": "user", "parts": [part]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": GEMINI_TTS_VOICE}}
+            },
+        },
+    }
+    r = requests.post(endpoint, headers=headers, json=payload, timeout=90)
+
+    if r.status_code == 400 and "speechMetadata" in r.text and _TTS_STYLE_FIELD_OK:
+        print("   [TTS] style field rejected by API — continuing without it.")
+        _TTS_STYLE_FIELD_OK = False
+        return _gemini_tts_request(text, model, key)
+    if r.status_code == 429:
+        return None, None, "429"
+    if r.status_code != 200:
+        return None, None, f"{model} HTTP {r.status_code}: {r.text[:160]}"
+
+    data = r.json()
+    for cand in data.get("candidates") or []:
+        for p in (cand.get("content") or {}).get("parts") or []:
+            inline = p.get("inlineData") or p.get("inline_data")
+            if inline and inline.get("data"):
+                mime = str(inline.get("mimeType") or inline.get("mime_type") or "audio/wav").lower()
+                return base64.b64decode(inline["data"]), mime, None
+    return None, None, f"{model} returned no audio"
+
+
+def _decode_audio_to_mp3(raw_bytes, mime, out_mp3):
+    is_pcm = ("l16" in mime or "pcm" in mime) and not raw_bytes.startswith(b"RIFF")
+    tmp_in = out_mp3 + (".pcm" if is_pcm else ".wav")
+    with open(tmp_in, "wb") as af:
+        af.write(raw_bytes)
+    try:
+        if is_pcm:
+            rate = _pcm_rate_from_mime(mime)
+            run(
+                [
+                    "ffmpeg", "-y", "-f", "s16le", "-ar", str(rate), "-ac", "1",
+                    "-i", tmp_in, "-ar", "44100", "-ac", "2",
+                    "-c:a", "libmp3lame", "-b:a", "128k", out_mp3,
+                ],
+                timeout=120,
+            )
+        else:
+            run(
+                [
+                    "ffmpeg", "-y", "-i", tmp_in, "-ar", "44100", "-ac", "2",
+                    "-c:a", "libmp3lame", "-b:a", "128k", out_mp3,
+                ],
+                timeout=120,
+            )
+    finally:
+        if os.path.exists(tmp_in):
+            os.remove(tmp_in)
+
+
+def synthesize_gemini_tts(text, out_mp3, rounds=None):
+    """
+    Voice `text` with Gemini TTS. Retries across models/keys with back-off, and REJECTS
+    truncated audio (too short for the amount of text) instead of silently accepting it.
+    """
+    global _GEMINI_KEY_IDX
+    if _GEMINI_TTS_DISABLED or not GEMINI_API_KEYS or not GEMINI_TTS_MODELS:
         return False
 
+    rounds = rounds or GEMINI_TTS_ROUNDS
     num_keys = len(GEMINI_API_KEYS)
+    words = len(text.split())
+    min_dur = max(0.8, words / 3.8) if words >= 5 else 0.3
     last_err = None
 
-    for model in GEMINI_TTS_MODELS:
-        for attempt in range(num_keys):
-            key = GEMINI_API_KEYS[(_GEMINI_KEY_IDX + attempt) % num_keys]
-            endpoint = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{model}:generateContent"
-            )
-            headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
-            payload = {
-                "contents": [
-                    {
-                        "role": "user",
-                        "parts": [
-                            {
-                                "text": clean_text,
-                                "speechMetadata": {"style": GEMINI_TTS_STYLE},
-                            }
-                        ],
-                    }
-                ],
-                "generationConfig": {
-                    "responseModalities": ["AUDIO"],
-                    "speechConfig": {
-                        "voiceConfig": {
-                            "prebuiltVoiceConfig": {"voiceName": GEMINI_TTS_VOICE}
-                        }
-                    },
-                },
-            }
-            try:
-                r = requests.post(endpoint, headers=headers, json=payload, timeout=55)
-                if r.status_code == 429:
+    for rnd in range(rounds):
+        for model in GEMINI_TTS_MODELS:
+            for attempt in range(num_keys):
+                key = GEMINI_API_KEYS[(_GEMINI_KEY_IDX + attempt) % num_keys]
+                try:
+                    audio, mime, err = _gemini_tts_request(text, model, key)
+                except Exception as e:
+                    audio, mime, err = None, None, str(e)
+
+                if err == "429":
                     last_err = f"{model} rate-limited (429)"
                     _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
                     time.sleep(3.0)
                     continue
-                if r.status_code != 200:
-                    last_err = f"{model} HTTP {r.status_code}: {r.text[:180]}"
+                if not audio or len(audio) < 500:
+                    last_err = err or f"{model} returned tiny audio"
                     continue
 
-                data = r.json()
-                candidates = data.get("candidates") or []
-                audio_b64 = None
-                mime_type = "audio/wav"
-                for cand in candidates:
-                    for part in (cand.get("content") or {}).get("parts") or []:
-                        inline = part.get("inlineData") or part.get("inline_data")
-                        if inline and inline.get("data"):
-                            audio_b64 = inline["data"]
-                            mime_type = str(inline.get("mimeType") or inline.get("mime_type") or "audio/wav").lower()
-                            break
-                    if audio_b64:
-                        break
-
-                if not audio_b64:
-                    last_err = f"{model} returned no audio bytes"
-                    continue
-
-                raw_bytes = base64.b64decode(audio_b64)
-                if len(raw_bytes) < 500:
-                    last_err = f"{model} returned tiny audio ({len(raw_bytes)}B)"
-                    continue
-
-                is_pcm = ("l16" in mime_type or "pcm" in mime_type) and not raw_bytes.startswith(b"RIFF")
-                tmp_in = raw_out_mp3 + (".pcm" if is_pcm else ".wav")
-                with open(tmp_in, "wb") as af:
-                    af.write(raw_bytes)
                 try:
-                    if is_pcm:
-                        run(
-                            [
-                                "ffmpeg", "-y", "-f", "s16le", "-ar", "24000", "-ac", "1",
-                                "-i", tmp_in, "-ar", "44100", "-ac", "2",
-                                "-c:a", "libmp3lame", "-b:a", "128k", raw_out_mp3,
-                            ],
-                            timeout=120,
-                        )
-                    else:
-                        run(
-                            [
-                                "ffmpeg", "-y", "-i", tmp_in, "-ar", "44100", "-ac", "2",
-                                "-c:a", "libmp3lame", "-b:a", "128k", raw_out_mp3,
-                            ],
-                            timeout=120,
-                        )
-                finally:
-                    if os.path.exists(tmp_in):
-                        os.remove(tmp_in)
+                    _decode_audio_to_mp3(audio, mime, out_mp3)
+                except Exception as e:
+                    last_err = f"decode error: {str(e)[:100]}"
+                    continue
 
-                if os.path.exists(raw_out_mp3) and media_duration(raw_out_mp3) > 0.3:
+                dur = media_duration(out_mp3) if os.path.exists(out_mp3) else 0.0
+                if dur >= min_dur:
                     _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
-                    time.sleep(1.2)
+                    time.sleep(1.0)
                     return True
-            except Exception as e:
-                last_err = str(e)
+                last_err = f"{model} audio too short/truncated ({dur:.1f}s < {min_dur:.1f}s for {words} words)"
 
-    print(f"Gemini 3.8 TTS warning ({str(last_err)[:140]}), falling back to Edge-TTS...")
+        if rnd < rounds - 1:
+            wait = min(60, 8 * (rnd + 1))
+            print(f"   [TTS] retry round {rnd + 2}/{rounds} in {wait}s ({str(last_err)[:90]})")
+            time.sleep(wait)
+
+    print(f"Gemini TTS gave up on a chunk ({str(last_err)[:140]}).")
     return False
+
+
+def _tts_fallback_engines(text, raw_path):
+    """Edge-TTS -> gTTS for ONE piece of text. Returns engine name or None."""
+    if HAS_EDGE_TTS:
+        for retry in range(3):
+            try:
+                async def _go():
+                    await asyncio.wait_for(
+                        edge_tts.Communicate(
+                            text, VOICE, rate=VOICE_RATE, pitch=VOICE_PITCH
+                        ).save(raw_path),
+                        timeout=75,
+                    )
+                asyncio.run(_go())
+                if os.path.exists(raw_path) and os.path.getsize(raw_path) > 200:
+                    return "edge"
+            except Exception as e:
+                print(f"Edge-TTS attempt {retry + 1} warning: {str(e)[:100]}")
+                time.sleep(1.5)
+
+    if HAS_GTTS:
+        try:
+            gtts_raw = raw_path + "_gtts.mp3"
+            gTTS(text=text, lang="si", slow=False).save(gtts_raw)
+            run(
+                [
+                    "ffmpeg", "-y", "-i", gtts_raw,
+                    "-filter:a", "asetrate=24000*0.95,atempo=1.04,aresample=44100",
+                    "-ac", "2", raw_path,
+                ],
+                timeout=120,
+            )
+            if os.path.exists(gtts_raw):
+                os.remove(gtts_raw)
+            if os.path.exists(raw_path) and os.path.getsize(raw_path) > 200:
+                return "gtts"
+        except Exception as e:
+            print(f"gTTS Sinhala fallback warning: {e}")
+    return None
+
+
+def _normalize_mp3(src, dst):
+    run(
+        ["ffmpeg", "-y", "-i", src, "-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k", dst],
+        timeout=120,
+    )
+
+
+def _voice_sentence_by_sentence(sentences, raw_out):
+    """When a whole chunk fails, voice each sentence on its own so NO sentence is lost."""
+    parts = []
+    for i, sent in enumerate(sentences):
+        p = f"{raw_out}_s{i:02d}.mp3"
+        ok = synthesize_gemini_tts(sent, p, rounds=(4 if GEMINI_TTS_ONLY else 2))
+        if not ok and GEMINI_TTS_ONLY:
+            raise Exception(f"Gemini-only voice: a sentence failed after retries (quota?): {sent[:50]}")
+        if not ok:
+            ok = _tts_fallback_engines(sent, p) is not None
+        if ok and os.path.exists(p) and media_duration(p) > 0.15:
+            norm = f"{raw_out}_s{i:02d}_n.mp3"
+            try:
+                _normalize_mp3(p, norm)
+                parts.append(norm)
+            except Exception as e:
+                print(f"Sentence normalise warning: {str(e)[:100]}")
+        else:
+            print(f"   [TTS] sentence {i + 1}/{len(sentences)} could not be voiced: {sent[:40]}...")
+        if os.path.exists(p):
+            os.remove(p)
+
+    if not parts:
+        return None
+    try:
+        _concat_audio(parts, raw_out, raw_out + "_sents.txt")
+    finally:
+        for p in parts:
+            if os.path.exists(p):
+                os.remove(p)
+        lst = raw_out + "_sents.txt"
+        if os.path.exists(lst):
+            os.remove(lst)
+    return "mixed" if os.path.exists(raw_out) else None
 
 
 def make_natural_sinhala_tts(text, out_path):
@@ -1428,55 +1634,30 @@ def make_natural_sinhala_tts(text, out_path):
         return
 
     raw_tts = out_path + "_raw.mp3"
-    generated = False
-    used_gemini_tts = False
+    engine = None
+    gemini_on = TTS_ENGINE == "gemini" and bool(GEMINI_API_KEYS)
 
-    if TTS_ENGINE == "gemini" and GEMINI_API_KEYS:
-        if synthesize_gemini_38_tts(clean_text, raw_tts):
-            generated = True
-            used_gemini_tts = True
+    gemini_only = gemini_on and GEMINI_TTS_ONLY
+    if gemini_on and synthesize_gemini_tts(
+        clean_text, raw_tts, rounds=(GEMINI_TTS_ONLY_ROUNDS if gemini_only else None)
+    ):
+        engine = "gemini"
 
-    if not generated and HAS_EDGE_TTS:
-        for retry in range(3):
-            try:
-                async def _go():
-                    await asyncio.wait_for(
-                        edge_tts.Communicate(
-                            clean_text, VOICE, rate=VOICE_RATE, pitch=VOICE_PITCH
-                        ).save(raw_tts),
-                        timeout=75,
-                    )
-                asyncio.run(_go())
-                if os.path.exists(raw_tts) and os.path.getsize(raw_tts) > 200:
-                    generated = True
-                    break
-            except Exception as e:
-                print(f"Edge-TTS attempt {retry + 1} warning: {str(e)[:100]}")
-                time.sleep(1.5)
+    if not engine:
+        sentences = _split_sentences(clean_text)
+        if gemini_on and len(sentences) > 1:
+            engine = _voice_sentence_by_sentence(sentences, raw_tts)
+        if not engine and gemini_only:
+            raise Exception(f"Gemini-only voice: chunk failed after retries (quota?): {clean_text[:50]}")
+        if not engine:
+            engine = _tts_fallback_engines(clean_text, raw_tts)
 
-    if not generated and HAS_GTTS:
-        try:
-            gtts_raw = out_path + "_gtts.mp3"
-            gTTS(text=clean_text, lang="si", slow=False).save(gtts_raw)
-            run(
-                [
-                    "ffmpeg", "-y", "-i", gtts_raw,
-                    "-filter:a", "asetrate=24000*0.95,atempo=1.04,aresample=44100",
-                    "-ac", "2", raw_tts,
-                ],
-                timeout=120,
-            )
-            if os.path.exists(gtts_raw):
-                os.remove(gtts_raw)
-            generated = os.path.exists(raw_tts) and os.path.getsize(raw_tts) > 200
-        except Exception as e:
-            print(f"gTTS Sinhala fallback warning: {e}")
-
-    if not generated:
+    if not engine or not os.path.exists(raw_tts):
+        print(f"   [TTS] !!! could not voice chunk at all (will be silent): {clean_text[:50]}...")
         silent_audio(out_path, 0.5)
         return
 
-    if SPOOKY_AUDIO_FX and not used_gemini_tts:
+    if SPOOKY_AUDIO_FX and engine not in ("gemini", "mixed"):
         afilter = (
             "aresample=44100,aformat=channel_layouts=stereo,"
             "highpass=f=75,lowshelf=g=2.2:f=120,"
@@ -1498,7 +1679,7 @@ def make_natural_sinhala_tts(text, out_path):
 
 def synthesize_chapter_audio(ch_text, out_mp3, wd, prefix):
     """Voice all paragraphs of a single scene chapter and concat smoothly."""
-    paras = _split_into_tts_paragraphs(ch_text, max_chars=680)
+    paras = _split_into_tts_paragraphs(ch_text, max_chars=TTS_CHUNK_CHARS)
     short_pause = os.path.join(wd, "pause_short.mp3")
     if not os.path.exists(short_pause):
         silent_audio(short_pause, 0.25)
@@ -1519,15 +1700,7 @@ def synthesize_chapter_audio(ch_text, out_mp3, wd, prefix):
         shutil.copy2(files[0], out_mp3)
         return
 
-    cl = os.path.join(wd, f"{prefix}_concat.txt")
-    with open(cl, "w", encoding="utf-8") as cf:
-        for fp in files:
-            safe_fp = fp.replace("'", "'\\''")
-            cf.write(f"file '{safe_fp}'\n")
-    run(
-        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", cl, "-c:a", "libmp3lame", "-b:a", "128k", out_mp3],
-        timeout=300,
-    )
+    _concat_audio(files, out_mp3, os.path.join(wd, f"{prefix}_concat.txt"))
 
 
 def _sanitize_youtube_text(text, max_len):
@@ -1573,7 +1746,7 @@ def generate_youtube_metadata(orig_title):
     )
 
     try:
-        raw = ai_generate(sys_prompt, f"Original English SCP title: {orig_title}", max_tokens=600)
+        raw = ai_generate(sys_prompt, f"Original English SCP title: {orig_title}", max_tokens=2000)
         m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
         parsed = json.loads(m.group(0) if m else raw)
 
@@ -1624,15 +1797,51 @@ def make_watermark_overlay(path, w, h):
     img.save(path)
 
 
+def _fit_voice_tempo(audio_mp3, v_dur, wd, scene_idx):
+    """
+    If the narration is LONGER than the scene video can be slowed down to (MIN_VIDEO_SPEED),
+    speed the voice up slightly (max MAX_VOICE_TEMPO) instead of letting the video run out
+    before the narrator finishes.
+    """
+    a_dur = media_duration(audio_mp3)
+    if a_dur <= 0:
+        return audio_mp3
+    max_len = v_dur / MIN_VIDEO_SPEED
+    if a_dur <= max_len * 1.03:
+        return audio_mp3
+    tempo = min(MAX_VOICE_TEMPO, a_dur / max_len)
+    if tempo < 1.03:
+        return audio_mp3
+    out = os.path.join(wd, f"scene_audio_fit_{scene_idx:02d}.mp3")
+    try:
+        run(
+            [
+                "ffmpeg", "-y", "-i", audio_mp3, "-filter:a", f"atempo={tempo:.4f}",
+                "-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k", out,
+            ],
+            timeout=180,
+        )
+        if os.path.exists(out) and media_duration(out) > 0.3:
+            print(f"   (voice sped up x{tempo:.2f} to fit scene {scene_idx + 1})")
+            return out
+    except Exception as e:
+        print(f"Voice tempo fit warning: {str(e)[:100]}")
+    return audio_mp3
+
+
 def _render_locked_scene_clip(video, v_start, v_end, audio_mp3, out_mp4, wm_path, wd, scene_idx, is_last=False):
     """
     Lock ONE video scene [v_start, v_end] to its OWN Sinhala audio track (audio_mp3)
     so the visuals ALWAYS match what the narrator is describing in that exact scene!
+    Guarantees video and audio both run for exactly the same length (no early-ending video,
+    no cut-off voice).
     """
+    v_dur = max(v_end - v_start, 1.0)
+    audio_mp3 = _fit_voice_tempo(audio_mp3, v_dur, wd, scene_idx)
+
     a_dur = media_duration(audio_mp3)
     if a_dur <= 0.3:
         a_dur = 2.0
-    v_dur = max(v_end - v_start, 1.0)
     target_dur = a_dur + (0.6 if is_last else 0.15)
 
     if VIDEO_MODE == "vertical":
@@ -1653,17 +1862,14 @@ def _render_locked_scene_clip(video, v_start, v_end, audio_mp3, out_mp4, wm_path
         )
 
     needed_speed = v_dur / target_dur
+    # Safety net: if the video is still shorter than the voice, hold the last frame
+    # (tpad) so the picture never ends before the narrator does.
+    pad_fx = ",tpad=stop_mode=clone:stop_duration=60"
     fade_fx = f",fade=t=out:st={max(target_dur - 0.8, 0.1):.2f}:d=0.8" if is_last else ""
 
-    # Case A: Audio & scene video are close in duration -> smooth speed fit (0.78x .. 1.20x)
-    if 0.78 <= needed_speed <= 1.20 or v_dur <= 10.0:
-        eff_speed = max(0.75, min(1.22, needed_speed))
-        v_inputs = ["-ss", f"{v_start:.2f}", "-t", f"{v_dur:.2f}", "-i", video]
-        v_chain = f"[0:v]setpts=(PTS-STARTPTS)/{eff_speed:.4f},{grade}{fade_fx}[vbase]"
-        v_cnt = 1
-    elif needed_speed > 1.20:
-        # Case B: Scene video is longer than its Sinhala narration -> keep 2-3 smooth sub-clips
-        # INSIDE THIS EXACT SCENE [v_start, v_end] so visuals stay 100% matched to the narration!
+    if needed_speed > MAX_VIDEO_SPEED and v_dur > 10.0:
+        # Scene video is much longer than its narration -> keep 2-4 smooth sub-clips
+        # INSIDE THIS EXACT SCENE [v_start, v_end] so visuals stay matched to the narration.
         sub_n = max(2, min(4, int(round(target_dur / 18.0)) or 2))
         keep_each = target_dur / sub_n
         win_each = v_dur / sub_n
@@ -1681,13 +1887,13 @@ def _render_locked_scene_clip(video, v_start, v_end, audio_mp3, out_mp4, wm_path
                 f"fps=30,setpts=PTS-STARTPTS[c{k}]"
             )
             lbls.append(f"[c{k}]")
-        v_chain = ";".join(prep) + ";" + "".join(lbls) + f"concat=n={sub_n}:v=1:a=0,{grade}{fade_fx}[vbase]"
+        v_chain = ";".join(prep) + ";" + "".join(lbls) + f"concat=n={sub_n}:v=1:a=0,{grade}{pad_fx}{fade_fx}[vbase]"
         v_cnt = sub_n
     else:
-        # Case C: Sinhala narration is slightly longer than scene video -> gentle 0.75x video + subtle audio fit
-        eff_speed = max(0.75, needed_speed)
+        # Smooth speed fit (MIN_VIDEO_SPEED .. MAX_VIDEO_SPEED)
+        eff_speed = max(MIN_VIDEO_SPEED, min(MAX_VIDEO_SPEED, needed_speed))
         v_inputs = ["-ss", f"{v_start:.2f}", "-t", f"{v_dur:.2f}", "-i", video]
-        v_chain = f"[0:v]setpts=(PTS-STARTPTS)/{eff_speed:.4f},{grade}{fade_fx}[vbase]"
+        v_chain = f"[0:v]setpts=(PTS-STARTPTS)/{eff_speed:.4f},{grade}{pad_fx}{fade_fx}[vbase]"
         v_cnt = 1
 
     wm_idx = v_cnt
@@ -1724,7 +1930,7 @@ def _render_locked_scene_clip(video, v_start, v_end, audio_mp3, out_mp4, wm_path
             "-map", "[vout]", "-map", "[aout]",
             "-t", f"{target_dur:.2f}",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
-            "-r", "30", "-c:a", "aac", "-b:a", "128k",
+            "-r", "30", "-c:a", "aac", "-b:a", "128k", "-ar", "44100",
             out_mp4,
         ],
         timeout=900,
@@ -1735,10 +1941,13 @@ def _render_locked_scene_clip(video, v_start, v_end, audio_mp3, out_mp4, wm_path
 def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     """
     Per-Scene Locked Audio-Video Sync Engine:
-    Every ~95s chapter of the original video is narrated in continuous spoken Sinhala
+    Every ~90s chapter of the original video is narrated in continuous spoken Sinhala
     and locked directly to ITS OWN video window [start, end], then seamlessly concatenated.
-    Result: visuals ALWAYS match the narration, zero dead silence, exact simultaneous end!
+    The narrator speed is measured after every scene and used to size the next script,
+    so narration length keeps matching the visuals.
+    Returns the English transcript text (used for the thumbnail artwork prompt).
     """
+    global WORDS_PER_SECOND
     print(f"Editing video ({VIDEO_MODE} mode, Per-Scene Locked Audio-Video Sync)...")
 
     dur = media_duration(video)
@@ -1749,52 +1958,77 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     wm_path = os.path.join(wd, "watermark.png")
     make_watermark_overlay(wm_path, w, h)
 
-    # 1. Fetch timestamped transcript & group into ~95s chronological scenes
+    # 1. Fetch timestamped transcript & group into short chronological scenes
     segments = fetch_youtube_transcript(vid, wd)
     if not segments:
         segments = transcribe_long_audio_groq(video, wd)
+    transcript_text = " ".join((s.get("text") or "") for s in segments).strip()
 
-    chapters = group_segments_into_chapters(segments, dur, chapter_sec=180.0)
-    print(f"Video ({dur:.0f}s) split into {len(chapters)} locked scenes. Writing continuous Sinhala story...")
-    story_chapters = write_continuous_sinhala_story(chapters, title)
+    chapters = group_segments_into_chapters(segments, dur)
+    total_ch = len(chapters)
+    print(f"Video ({dur:.0f}s) split into {total_ch} locked scenes. Writing + voicing scene by scene...")
 
-    # 2. Voice Intro, each Scene, and Outro
+    # 2. Voice Intro and Outro first (so we know how many seconds they occupy)
     t_intro = os.path.join(wd, "intro.mp3")
     t_outro = os.path.join(wd, "outro.mp3")
     make_natural_sinhala_tts(INTRO_TEXT, t_intro)
     make_natural_sinhala_tts(OUTRO_TEXT, t_outro)
+    intro_ok = os.path.exists(t_intro) and media_duration(t_intro) > 0.2
+    outro_ok = os.path.exists(t_outro) and media_duration(t_outro) > 0.2 and dur > 12.0
+    intro_dur = media_duration(t_intro) if intro_ok else 0.0
+    outro_dur = media_duration(t_outro) if outro_ok else 0.0
 
     gap_p = os.path.join(wd, "gap_035.mp3")
     silent_audio(gap_p, 0.35)
 
-    engine_label = f"Gemini 3.8 Flash TTS ({GEMINI_TTS_VOICE})" if (TTS_ENGINE == "gemini" and GEMINI_API_KEYS) else f"Edge-TTS ({VOICE})"
-    print(f"Voicing & locking {len(chapters)} scenes via {engine_label}...")
+    engine_label = (
+        f"Gemini TTS ({GEMINI_TTS_VOICE})" if (TTS_ENGINE == "gemini" and GEMINI_API_KEYS) else f"Edge-TTS ({VOICE})"
+    )
+    print(f"Voice engine: {engine_label}")
 
+    wps = WORDS_PER_SECOND
+    prev_tail = ""
     scene_mp4s = []
-    for idx, (ch, ch_script) in enumerate(zip(chapters, story_chapters)):
-        ch_mp3 = os.path.join(wd, f"scene_audio_{idx:02d}.mp3")
-        synthesize_chapter_audio(ch_script, ch_mp3, wd, prefix=f"sc{idx:02d}")
 
-        # Attach Intro cleanly to Scene 1 and Outro cleanly to Final Scene
-        final_scene_audio = ch_mp3
+    for idx, ch in enumerate(chapters):
+        is_last = idx == total_ch - 1
+        reserved = 0.0
+        if idx == 0 and intro_ok:
+            reserved += intro_dur + 0.35
+        if is_last and outro_ok:
+            reserved += outro_dur + 0.35
+
+        # 2a. Write this scene's Sinhala narration (length sized with live-calibrated speed)
+        script = write_scene_script(ch, idx, total_ch, title, prev_tail, wps, reserved_sec=reserved)
+        sents = _split_sentences(script)
+        prev_tail = " ".join(sents[-2:])[-300:] if sents else script[-220:]
+
+        # 2b. Voice it
+        ch_mp3 = os.path.join(wd, f"scene_audio_{idx:02d}.mp3")
+        synthesize_chapter_audio(script, ch_mp3, wd, prefix=f"sc{idx:02d}")
+
+        # 2c. Measure the REAL narrator speed and adapt for the next scenes
+        nar_dur = media_duration(ch_mp3)
+        n_words = len(script.split())
+        if nar_dur > 4.0 and n_words >= 20:
+            measured = n_words / nar_dur
+            wps = max(1.2, min(3.4, 0.55 * wps + 0.45 * measured))
+            print(f"   narrator speed measured: {measured:.2f} w/s -> using {wps:.2f} w/s for next scene")
+
+        # 2d. Attach Intro cleanly to Scene 1 and Outro cleanly to Final Scene
         seq_parts = []
-        if idx == 0 and os.path.exists(t_intro) and media_duration(t_intro) > 0.2:
+        if idx == 0 and intro_ok:
             seq_parts += [t_intro, gap_p]
         seq_parts.append(ch_mp3)
-        if idx == len(chapters) - 1 and dur > 12.0 and os.path.exists(t_outro) and media_duration(t_outro) > 0.2:
+        if is_last and outro_ok:
             seq_parts += [gap_p, t_outro]
 
+        final_scene_audio = ch_mp3
         if len(seq_parts) > 1:
             final_scene_audio = os.path.join(wd, f"scene_audio_full_{idx:02d}.mp3")
-            cl = os.path.join(wd, f"sc_full_{idx:02d}.txt")
-            with open(cl, "w", encoding="utf-8") as cf:
-                for fp in seq_parts:
-                    cf.write(f"file '{fp}'\n")
-            run(
-                ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", cl, "-c:a", "libmp3lame", "-b:a", "128k", final_scene_audio],
-                timeout=180,
-            )
+            _concat_audio(seq_parts, final_scene_audio, os.path.join(wd, f"sc_full_{idx:02d}.txt"))
 
+        # 2e. Lock narration + this scene's own visuals
         scene_mp4 = os.path.join(wd, f"scene_locked_{idx:02d}.mp4")
         _render_locked_scene_clip(
             video,
@@ -1805,61 +2039,152 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
             wm_path,
             wd,
             scene_idx=idx,
-            is_last=(idx == len(chapters) - 1),
+            is_last=is_last,
         )
         scene_mp4s.append(scene_mp4)
+        time.sleep(0.5)
 
-    # 3. Seamlessly join all locked scenes into final MP4 (fast stream copy — zero quality loss!)
+    # 3. Join all locked scenes. Video is stream-copied; audio is re-encoded once so
+    #    scene boundaries have clean, gap-free audio timestamps (no cut / skipped words).
     if len(scene_mp4s) == 1:
         shutil.copy2(scene_mp4s[0], out)
     else:
         join_list = os.path.join(wd, "join_scenes.txt")
         with open(join_list, "w", encoding="utf-8") as jf:
             for sp in scene_mp4s:
-                jf.write(f"file '{sp}'\n")
+                safe_sp = sp.replace("'", "'\\''")
+                jf.write(f"file '{safe_sp}'\n")
         run(
             [
                 "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", join_list,
-                "-c", "copy", "-movflags", "+faststart", out,
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-ar", "44100",
+                "-movflags", "+faststart", out,
             ],
-            timeout=600,
+            timeout=900,
         )
 
     if not os.path.exists(out) or os.path.getsize(out) < 20000:
         raise Exception("Final video was not created correctly.")
     print(f"All {len(scene_mp4s)} scenes locked & joined! Final duration: {media_duration(out):.1f}s.")
+    return transcript_text
 
 
-def generate_cf_horror_bg(orig_title, out_path):
+# ==================================================================
+# Thumbnail (UNIQUE artwork for every video)
+# ==================================================================
+
+_THUMB_LIGHTING = [
+    "dramatic red and cold cyan volumetric lighting",
+    "sickly green fluorescent light with deep black shadows",
+    "blood-orange emergency lighting through thick fog",
+    "cold blue moonlight with harsh white rim light",
+    "dim yellow sodium-vapor light with heavy film grain",
+    "ultraviolet purple glow against a black void",
+    "flickering white strobe light with long hard shadows",
+]
+
+_THUMB_SHOTS = [
+    "extreme close-up of the creature's terrifying face",
+    "low-angle shot looking up at a towering monstrous figure",
+    "wide shot of a tiny human dwarfed by the huge anomaly",
+    "over-the-shoulder view of a terrified scientist facing the threat",
+    "single eerie object centered in an empty room, symmetrical composition",
+    "dark silhouette with glowing eyes emerging from darkness",
+    "dutch-angle chase through a dark concrete facility",
+    "top-down view of a victim surrounded by strange markings",
+    "reflection of something horrifying in a cracked window",
+]
+
+
+def _extract_best_frame(video, out_jpg, w, h, samples=8, grade="eq=contrast=1.18:saturation=1.15:brightness=-0.04"):
+    """
+    Grab `samples` frames at RANDOM positions of the video and keep the most detailed one
+    (highest contrast) -> a different, good-looking frame for every video AND every run.
+    """
+    dur = media_duration(video)
+    if dur > 6.0:
+        times = sorted(random.uniform(dur * 0.08, dur * 0.92) for _ in range(samples))
+    else:
+        times = [max(dur / 2.0, 0.3)]
+
+    best_path = None
+    best_score = -1.0
+    for i, t in enumerate(times):
+        fp = f"{out_jpg}_c{i}.jpg"
+        try:
+            run(
+                [
+                    "ffmpeg", "-y", "-ss", f"{t:.2f}", "-i", video,
+                    "-frames:v", "1", "-update", "1",
+                    "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},{grade}",
+                    "-q:v", "2", fp,
+                ],
+                timeout=120,
+            )
+            score = ImageStat.Stat(Image.open(fp).convert("L")).stddev[0]
+        except Exception:
+            continue
+        if score > best_score:
+            best_score = score
+            best_path = fp
+
+    ok = False
+    if best_path and os.path.exists(best_path):
+        shutil.copy2(best_path, out_jpg)
+        ok = True
+    for fp in glob.glob(f"{out_jpg}_c*.jpg"):
+        try:
+            os.remove(fp)
+        except Exception:
+            pass
+    return ok
+
+
+def generate_cf_horror_bg(orig_title, out_path, context=""):
     """
     Generate a dramatic, text-free 1280x720 horror thumbnail background via
-    Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell, free daily tier).
+    Cloudflare Workers AI (flux-1-schnell, free daily tier).
+    Every call uses a RANDOM seed, a random camera shot + lighting style, and a concrete
+    scene taken from THIS video's transcript, so thumbnails never look the same.
     """
     if not (CF_ACCOUNT_ID and CF_API_TOKEN):
         return False
 
+    lighting = random.choice(_THUMB_LIGHTING)
+    shot = random.choice(_THUMB_SHOTS)
+    seed = random.randint(1, 2**31 - 1)
+
+    excerpt = ""
+    if context:
+        if len(context) > 1500:
+            start = random.randint(0, max(0, len(context) - 1500))
+            excerpt = context[start:start + 1500]
+        else:
+            excerpt = context
+
     img_prompt = (
-        f"Ultra-detailed dark cinematic horror illustration inspired by {orig_title}, "
-        "eerie shadowy monster silhouette in a dimly lit abandoned laboratory corridor, "
-        "dramatic red and cold cyan volumetric lighting, intense suspenseful atmosphere, "
-        "high contrast YouTube thumbnail composition, 16:9 widescreen, clean composition, "
-        "strictly no text, no letters, no logos, no watermarks"
+        f"Ultra-detailed dark cinematic horror illustration inspired by '{orig_title}', "
+        f"{shot}, {lighting}, intense suspenseful atmosphere, high contrast YouTube thumbnail "
+        "composition, 16:9 widescreen, strictly no text, no letters, no logos, no watermarks"
     )
     try:
         ai_p = ai_generate(
-            "Write a single vivid English image-generation prompt (under 55 words) for a terrifying, "
-            "high-CTR YouTube horror thumbnail artwork inspired by the given SCP/mystery video title. "
-            "Focus on dramatic lighting, eerie shadows, and cinematic composition. "
+            "Write ONE vivid English image-generation prompt (under 60 words) for a terrifying, "
+            "high-CTR YouTube horror thumbnail. Depict the single most frightening CONCRETE visual "
+            "(the specific creature / object / event) from the given SCP story excerpt. "
+            "Use EXACTLY the camera shot and lighting style provided. "
+            "Do NOT default to a generic laboratory corridor unless the story truly happens there. "
             "MUST end with: '16:9 widescreen, no text, no letters, no watermarks'. Output ONLY the prompt.",
-            f"Video title: {orig_title}",
-            max_tokens=160,
+            f"Video title: {orig_title}\nCamera shot: {shot}\nLighting: {lighting}\n"
+            f"Story excerpt:\n{excerpt}\nVariation id: {seed}",
+            max_tokens=600,
         )
         if ai_p and len(ai_p) > 20:
             img_prompt = ai_p.strip()
     except Exception:
         pass
 
-    print("Generating AI horror thumbnail artwork via Cloudflare Workers AI (flux-1-schnell)...")
+    print(f"Generating AI horror thumbnail artwork via Cloudflare Workers AI (seed={seed}, shot='{shot[:30]}...')...")
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{CF_IMAGE_MODEL}"
     headers = {
         "Authorization": f"Bearer {CF_API_TOKEN}",
@@ -1869,7 +2194,7 @@ def generate_cf_horror_bg(orig_title, out_path):
         r = requests.post(
             url,
             headers=headers,
-            json={"prompt": img_prompt[:1800], "steps": 6},
+            json={"prompt": img_prompt[:1800], "steps": 8, "seed": seed},
             timeout=90,
         )
         if r.status_code != 200:
@@ -1965,12 +2290,13 @@ def _extract_scp_code(orig_title, yt_title):
     return "SCP", "FILE"
 
 
-def make_thumb(video, thumb_path, title="භයානක අභිරහස් කතාව", orig_title=None, thumb_hook=None):
+def make_thumb(video, thumb_path, title="භයානක අභිරහස් කතාව", orig_title=None, thumb_hook=None, context=""):
     """
     Generate a high-CTR 1280x720 Sri Lankan SCP YouTube Thumbnail:
     - Top solid black header band with bold 2-line white Sinhala hook + yellow English subtitle
     - Iconic giant crimson red circle badge on top-left ('SCP' + number) with crisp white outline
-    - Bottom 70% cinematic artwork (Cloudflare FLUX AI artwork OR dual video-frame horror collage)
+    - Bottom 70% UNIQUE artwork (Cloudflare FLUX AI artwork with random seed/shot/lighting
+      OR best random frame picked from the ORIGINAL video + a second random-frame inset)
     - Bottom-center black hook bar for maximum mobile readability
     """
     w, h = 1280, 720
@@ -1979,30 +2305,15 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
 
     raw_bg = thumb_path + "_raw_bg.jpg"
     raw_frame2 = thumb_path + "_raw_f2.jpg"
-    got_cf_bg = generate_cf_horror_bg(orig_title or title, raw_bg)
+    got_cf_bg = generate_cf_horror_bg(orig_title or title, raw_bg, context)
 
     if not got_cf_bg:
-        dur = media_duration(video)
-        t1 = min(15.0, max(dur * 0.25, 0.5))
-        t2 = min(max(dur * 0.65, t1 + 1.0), max(dur - 1.0, 0.5))
-        run(
-            [
-                "ffmpeg", "-y", "-ss", f"{t1:.2f}", "-i", video,
-                "-frames:v", "1", "-update", "1",
-                "-vf", f"scale={w}:{art_h}:force_original_aspect_ratio=increase,crop={w}:{art_h},eq=contrast=1.18:saturation=1.15:brightness=-0.04",
-                "-q:v", "2", raw_bg,
-            ],
-            timeout=120,
-        )
+        if not _extract_best_frame(video, raw_bg, w, art_h):
+            raise Exception("Could not extract any frame for the thumbnail.")
         try:
-            run(
-                [
-                    "ffmpeg", "-y", "-ss", f"{t2:.2f}", "-i", video,
-                    "-frames:v", "1", "-update", "1",
-                    "-vf", "scale=360:360:force_original_aspect_ratio=increase,crop=360:360,eq=contrast=1.22:saturation=1.1",
-                    "-q:v", "2", raw_frame2,
-                ],
-                timeout=120,
+            _extract_best_frame(
+                video, raw_frame2, 360, 360, samples=5,
+                grade="eq=contrast=1.22:saturation=1.1",
             )
         except Exception:
             pass
@@ -2213,169 +2524,4 @@ def upload_to_telegram(video_path, thumb_path, yt_title, yt_desc, vid):
                 timeout=600,
             )
         r.raise_for_status()
-        print("Telegram Bot API upload complete!")
-        return True
-
-    print("Telegram credentials incomplete — skipping Telegram upload.")
-    return False
-
-
-# ==================================================================
-# Publisher 2: YouTube Data API v3 (Direct Long Video Upload)
-# ==================================================================
-
-def upload_to_youtube_v3(video_path, thumb_path, yt_title, yt_desc, yt_tags):
-    if not (YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN):
-        print("YouTube Data API v3 credentials not set — skipping YouTube upload.")
-        return None
-    if not HAS_YOUTUBE_API:
-        raise Exception("google-api-python-client / google-auth not installed.")
-
-    print("Uploading long video directly via YouTube Data API v3...")
-    creds = Credentials(
-        token=None,
-        refresh_token=YT_REFRESH_TOKEN,
-        token_uri="https://oauth2.googleapis.com/token",
-        client_id=YT_CLIENT_ID,
-        client_secret=YT_CLIENT_SECRET,
-        scopes=["https://www.googleapis.com/auth/youtube.upload"],
-    )
-    creds.refresh(GoogleAuthRequest())
-    youtube = google_build("youtube", "v3", credentials=creds)
-
-    body = {
-        "snippet": {
-            "title": yt_title[:100],
-            "description": yt_desc[:5000],
-            "tags": yt_tags,
-            "categoryId": YOUTUBE_CATEGORY_ID,
-            "defaultLanguage": "si",
-        },
-        "status": {
-            "privacyStatus": YOUTUBE_PRIVACY,
-            "selfDeclaredMadeForKids": False,
-        },
-    }
-
-    media = MediaFileUpload(video_path, chunksize=8 * 1024 * 1024, resumable=True, mimetype="video/mp4")
-    req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-
-    response = None
-    while response is None:
-        status, response = req.next_chunk()
-        if status:
-            print(f" - YouTube upload progress: {int(status.progress() * 100)}%")
-
-    uploaded_id = response.get("id")
-    print(f"YouTube upload complete! Watch URL: https://www.youtube.com/watch?v={uploaded_id}")
-
-    if uploaded_id and os.path.exists(thumb_path):
-        try:
-            youtube.thumbnails().set(
-                videoId=uploaded_id,
-                media_body=MediaFileUpload(thumb_path, mimetype="image/jpeg"),
-            ).execute()
-            print("Custom YouTube thumbnail set!")
-        except Exception as te:
-            print(f"Thumbnail set note: {str(te)[:120]}")
-
-    return uploaded_id
-
-
-# ==================================================================
-# Pipeline Runner & Self-Test
-# ==================================================================
-
-def process(vid, skip_upload=False):
-    with tempfile.TemporaryDirectory() as wd:
-        prepare_cookies_file(wd)
-        src = os.path.join(wd, "in.mp4")
-        orig_title = download_video(vid, src)
-        yt_title, yt_desc, yt_tags, thumb_hook = generate_youtube_metadata(orig_title)
-        out = os.path.join(wd, "out.mp4")
-        thumb = os.path.join(wd, "thumb.jpg")
-        final_edit(vid, src, out, wd, title=orig_title)
-        make_thumb(out, thumb, title=yt_title, orig_title=orig_title, thumb_hook=thumb_hook)
-
-        if skip_upload:
-            local_out = f"output_{vid}.mp4"
-            shutil.copy2(out, local_out)
-            print(f"Upload skipped (--no-upload). Saved locally to {local_out}")
-            return
-
-        sent_tg = False
-        sent_yt = None
-
-        if TELEGRAM_CHAT_ID:
-            sent_tg = upload_to_telegram(out, thumb, yt_title, yt_desc, vid)
-
-        if YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN:
-            sent_yt = upload_to_youtube_v3(out, thumb, yt_title, yt_desc, yt_tags)
-
-        if not sent_tg and not sent_yt:
-            raise Exception(
-                "No upload destination configured! Set Telegram secrets and/or YouTube Data API v3 secrets."
-            )
-
-
-def run_self_test(output_video_path="test_output.mp4"):
-    print("Running end-to-end offline self-test...")
-    with tempfile.TemporaryDirectory() as wd:
-        src = os.path.join(wd, "sample_in.mp4")
-        run(
-            [
-                "ffmpeg", "-y",
-                "-f", "lavfi", "-i", "testsrc=duration=10:size=1280x720:rate=30",
-                "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", src,
-            ],
-            timeout=120,
-        )
-        final_edit("SELFTEST001", src, output_video_path, wd, title="SCP-096 Gemini TTS Test")
-        dur = media_duration(output_video_path)
-        size_kb = os.path.getsize(output_video_path) / 1024.0
-        print(f"Self-test passed! Output: {output_video_path} ({dur:.2f}s, {size_kb:.1f} KB)")
-
-
-def main():
-    if "--test" in sys.argv:
-        run_self_test()
-        return
-
-    skip_upload = "--no-upload" in sys.argv
-    prepare_cookies_file()
-
-    if not os.path.exists("done.txt"):
-        open("done.txt", "w", encoding="utf-8").close()
-
-    with open("done.txt", encoding="utf-8") as f:
-        done = set(line.strip() for line in f if line.strip())
-
-    channel_videos = get_popular_long_videos_from_channel()
-    todo = [v for v in channel_videos if v not in done]
-
-    if not todo:
-        print("විනාඩි 30ට අඩු නව ජනප්‍රිය වීඩියෝ කිසිවක් හමු නොවීය.")
-        return
-
-    print(f"විනාඩි 30ට අඩු නව ජනප්‍රිය වීඩියෝ {len(todo)} ක් සැකසීමට ඇත.")
-
-    success_count = 0
-    for vid in todo[:MAX_TRIES]:
-        if success_count >= PER_RUN:
-            break
-        try:
-            process(vid, skip_upload=skip_upload)
-            with open("done.txt", "a", encoding="utf-8") as f:
-                f.write(vid + "\n")
-            print(f"{vid} සාර්ථකව අවසන් කරන ලදී!")
-            success_count += 1
-        except Exception as e:
-            print(f"{vid} failed: {e}")
-
-    if success_count == 0:
-        raise SystemExit("No video was processed successfully in this run.")
-
-
-if __name__ == "__main__":
-    main()
+        print("Telegram Bot API upload comple
