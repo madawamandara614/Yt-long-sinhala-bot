@@ -97,8 +97,8 @@ CHANNEL_SCAN_LIMIT = int(os.getenv("CHANNEL_SCAN_LIMIT", "200"))
 # Time-Frame Splitting & Full-Video Speed Sync Settings (<= 10 frames)
 MAX_TIME_FRAMES = max(1, min(10, int(os.getenv("MAX_TIME_FRAMES", "10"))))
 TARGET_FRAME_SEC = float(os.getenv("TARGET_FRAME_SEC", "120.0"))     # ~2 min per frame, capped at <= 10 frames
-MIN_VIDEO_SPEED = float(os.getenv("MIN_VIDEO_SPEED", "0.45"))        # Smooth slowdown limit to match voice
-MAX_VIDEO_SPEED = float(os.getenv("MAX_VIDEO_SPEED", "2.40"))        # Smooth speedup limit to match voice
+MIN_VIDEO_SPEED = float(os.getenv("MIN_VIDEO_SPEED", "0.20"))        # Smooth slowdown limit (no silence)
+MAX_VIDEO_SPEED = float(os.getenv("MAX_VIDEO_SPEED", "8.00"))        # Smooth speedup limit (no silence)
 
 GEMINI_API_KEYS = [
     k.strip()
@@ -1493,30 +1493,33 @@ def make_natural_sinhala_tts(text, out_path):
         silent_audio(out_path, 0.5)
         return
 
-    # Broadcast-clear speech mastering: remove sub-bass mud, boost vocal clarity,
-    # smooth dynamics with soft compressor, trim excessive edge silence cleanly.
+    # Broadcast-clear continuous speech mastering:
+    # - Removes dead leading/trailing silence AND trims any overly long internal pause (>0.38s)
+    #   while keeping natural 0.25s breath gaps so the voice flows continuously without silence areas.
     if SPOOKY_AUDIO_FX and not used_gemini_tts:
         afilter = (
             "aresample=44100,aformat=channel_layouts=stereo,"
             "highpass=f=80,lowshelf=g=1.2:f=140,"
             "equalizer=f=3000:t=q:w=1.4:g=2.2,"
             "acompressor=threshold=-18dB:ratio=2.4:attack=15:release=160:makeup=1.4,"
-            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-50dB:detection=peak,"
+            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB:"
+            "stop_periods=-1:stop_duration=0.38:stop_threshold=-46dB:leave_silence=0.22,"
             "areverse,"
-            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-50dB:detection=peak,"
+            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB,"
             "areverse,"
-            "apad=pad_dur=0.12,alimiter=limit=0.95"
+            "alimiter=limit=0.95"
         )
     else:
         afilter = (
             "aresample=44100,aformat=channel_layouts=stereo,"
             "highpass=f=70,equalizer=f=3000:t=q:w=1.4:g=1.6,"
             "acompressor=threshold=-18dB:ratio=2.2:attack=15:release=160:makeup=1.2,"
-            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-50dB:detection=peak,"
+            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB:"
+            "stop_periods=-1:stop_duration=0.38:stop_threshold=-46dB:leave_silence=0.22,"
             "areverse,"
-            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-50dB:detection=peak,"
+            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB,"
             "areverse,"
-            "apad=pad_dur=0.12,alimiter=limit=0.95"
+            "alimiter=limit=0.95"
         )
 
     try:
@@ -1722,19 +1725,14 @@ def make_watermark_overlay(path, w, h):
     img.save(path)
 
 
-def _render_locked_scene_clip(video, v_start, v_end, audio_mp3, out_mp4, wm_path, wd, scene_idx, is_first=False, is_last=False):
+def _render_speed_balanced_video_part(video, v_start, v_end, target_dur, out_mp4, wm_path, wd, scene_idx, is_first=False, is_last=False):
     """
-    Full-Video Speed-Matched Sync Engine for ONE time frame [v_start, v_end]:
-    - Keeps 100% of the video segment (ZERO skipped/dropped sub-clips).
-    - Smoothly speeds up or slows down the video segment (setpts) to match the
-      exact Sinhala voice duration while keeping the voice at 1.0x natural speed.
-    - Applies gentle audio boundary fades for completely seamless, pop-free flow.
+    Render ONE video time-frame [v_start, v_end] as a video-only clip whose exact
+    duration equals target_dur by smoothly speeding up or slowing down the FULL
+    segment (setpts). NEVER adds silent gaps or drops footage.
     """
-    a_dur = media_duration(audio_mp3)
-    if a_dur <= 0.3:
-        a_dur = 2.0
-    v_dur = max(v_end - v_start, 1.0)
-    target_dur = a_dur + (0.65 if is_last else 0.08)
+    v_dur = max(v_end - v_start, 0.5)
+    t_dur = max(float(target_dur), 0.35)
 
     if VIDEO_MODE == "vertical":
         w, h = 720, 1280
@@ -1753,92 +1751,132 @@ def _render_locked_scene_clip(video, v_start, v_end, audio_mp3, out_mp4, wm_path
             f"eq=brightness=-0.04:contrast=1.08:saturation=0.90,vignette=PI/4.5"
         )
 
-    # Compute exact video speed factor so the FULL video part matches the voice
-    needed_speed = v_dur / target_dur
+    # Exact speed factor to stretch/compress FULL video part to match voice duration
+    needed_speed = v_dur / t_dur
     eff_speed = max(MIN_VIDEO_SPEED, min(MAX_VIDEO_SPEED, needed_speed))
     rendered_v_dur = v_dur / eff_speed
 
-    # Keep the entire video segment intact; pad tail gently only if voice > max slowdown
+    # If video hit MIN_VIDEO_SPEED on an extremely long voice clip, gently clone tail frame
     tpad_fx = ""
-    if rendered_v_dur < target_dur - 0.05:
-        extra_pad = max(0.1, target_dur - rendered_v_dur + 0.1)
+    if rendered_v_dur < t_dur - 0.04:
+        extra_pad = max(0.08, t_dur - rendered_v_dur + 0.1)
         tpad_fx = f",tpad=stop_mode=clone:stop_duration={extra_pad:.2f}"
-    elif rendered_v_dur > target_dur + 0.15:
-        # If video hit MAX_VIDEO_SPEED, let clip finish full video cleanly
-        target_dur = rendered_v_dur
 
     vfade_in = "fade=t=in:st=0:d=0.4," if is_first else ""
-    vfade_out = f",fade=t=out:st={max(target_dur - 0.8, 0.1):.2f}:d=0.8" if is_last else ""
+    vfade_out = f",fade=t=out:st={max(t_dur - 0.7, 0.1):.2f}:d=0.7" if is_last else ""
 
-    v_inputs = ["-ss", f"{v_start:.3f}", "-t", f"{v_dur:.3f}", "-i", video]
-    v_chain = (
+    fc = (
         f"[0:v]setpts=(PTS-STARTPTS)/{eff_speed:.6f},fps=30,"
-        f"{vfade_in}{grade}{tpad_fx}{vfade_out}[vbase]"
+        f"{vfade_in}{grade}{tpad_fx}{vfade_out}[vbase];"
+        f"[vbase][1:v]overlay=0:0,format=yuv420p[vout]"
     )
-
-    wm_idx = 1
-    a_idx = 2
-    inputs = [*v_inputs, "-i", wm_path, "-i", audio_mp3]
-
-    # Smooth audio transitions (tiny 35ms edge fades prevent clicks between scenes)
-    afade_in = "afade=t=in:st=0:d=0.035,"
-    afade_out = (
-        f",afade=t=out:st={max(target_dur - 0.8, 0.1):.2f}:d=0.8"
-        if is_last
-        else f",afade=t=out:st={max(target_dur - 0.035, 0.05):.3f}:d=0.035"
-    )
-
-    if ADD_DARK_AMBIENCE:
-        a_chain = (
-            f"[{a_idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.22[voice];"
-            f"sine=frequency=55:sample_rate=44100:duration={target_dur:.2f}[d1];"
-            f"sine=frequency=58.2:sample_rate=44100:duration={target_dur:.2f}[d2];"
-            f"[d1][d2]amix=inputs=2:normalize=0,lowpass=f=150,volume=0.018,"
-            f"aformat=channel_layouts=stereo[drone];"
-            f"[voice][drone]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,"
-            f"{afade_in}alimiter=limit=0.95{afade_out},apad[aout]"
-        )
-    else:
-        a_chain = (
-            f"[{a_idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.22,"
-            f"{afade_in}alimiter=limit=0.95{afade_out},apad[aout]"
-        )
-
-    fc = f"{v_chain};[vbase][{wm_idx}:v]overlay=0:0,format=yuv420p[vout];{a_chain}"
-    fc_f = os.path.join(wd, f"scene_{scene_idx:02d}.filter")
+    fc_f = os.path.join(wd, f"scene_v_{scene_idx:02d}.filter")
     with open(fc_f, "w", encoding="utf-8") as f:
         f.write(fc)
 
     run(
         [
             "ffmpeg", "-y",
-            *inputs,
+            "-ss", f"{v_start:.3f}", "-t", f"{v_dur:.3f}", "-i", video,
+            "-i", wm_path,
             "-filter_complex_script", fc_f,
-            "-map", "[vout]", "-map", "[aout]",
-            "-t", f"{target_dur:.3f}",
+            "-map", "[vout]", "-an",
+            "-t", f"{t_dur:.3f}",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-r", "30", "-c:a", "aac", "-b:a", "192k",
+            "-r", "30",
             out_mp4,
         ],
         timeout=900,
     )
     print(
-        f"   -> Frame {scene_idx + 1} synced: orig [{v_start:.1f}s-{v_end:.1f}s] ({v_dur:.1f}s) "
-        f"at {eff_speed:.2f}x speed -> voice {a_dur:.1f}s (clip {target_dur:.1f}s)."
+        f"   -> Frame {scene_idx + 1} balanced: orig [{v_start:.1f}s-{v_end:.1f}s] ({v_dur:.1f}s) "
+        f"at {eff_speed:.2f}x speed -> exact voice window {t_dur:.2f}s (ZERO silence)."
     )
+
+
+def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
+    """
+    Join all frame voice clips into ONE uninterrupted, smoothly flowing master
+    narration track (with subtle 40ms crossfades between frames and ONE continuous
+    dark ambience bed across the full duration — zero clicks, zero silent gaps).
+    """
+    valid = [p for p in audio_clips if os.path.exists(p) and media_duration(p) > 0.1]
+    if not valid:
+        silent_audio(out_aac, 2.0)
+        return 2.0
+
+    # 1. Join voice clips continuously with silky 40ms acrossfade (zero gap between frames)
+    if len(valid) == 1:
+        master_voice = valid[0]
+    else:
+        cur = valid[0]
+        for idx, nxt in enumerate(valid[1:], start=1):
+            merged = os.path.join(wd, f"voice_chain_{idx:02d}.wav")
+            d_cur = media_duration(cur)
+            d_nxt = media_duration(nxt)
+            xf = min(xfade_sec, max(0.01, min(d_cur, d_nxt) * 0.25))
+            run(
+                [
+                    "ffmpeg", "-y", "-i", cur, "-i", nxt,
+                    "-filter_complex", f"[0:a][1:a]acrossfade=d={xf:.3f}:c1=tri:c2=tri[aout]",
+                    "-map", "[aout]", "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", merged,
+                ],
+                timeout=300,
+            )
+            cur = merged
+        master_voice = cur
+
+    total_voice_dur = media_duration(master_voice)
+    fade_out_st = max(total_voice_dur - 0.65, 0.1)
+
+    # 2. Mix ONE continuous dark ambience bed underneath the uninterrupted voice
+    if ADD_DARK_AMBIENCE:
+        afilter = (
+            f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.22[voice];"
+            f"sine=frequency=55:sample_rate=44100:duration={total_voice_dur:.3f}[d1];"
+            f"sine=frequency=58.2:sample_rate=44100:duration={total_voice_dur:.3f}[d2];"
+            f"[d1][d2]amix=inputs=2:normalize=0,lowpass=f=150,volume=0.018,"
+            f"aformat=channel_layouts=stereo[drone];"
+            f"[voice][drone]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+            f"afade=t=in:st=0:d=0.04,afade=t=out:st={fade_out_st:.3f}:d=0.65,"
+            f"alimiter=limit=0.95[aout]"
+        )
+    else:
+        afilter = (
+            f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.22,"
+            f"afade=t=in:st=0:d=0.04,afade=t=out:st={fade_out_st:.3f}:d=0.65,"
+            f"alimiter=limit=0.95[aout]"
+        )
+
+    af_script = os.path.join(wd, "master_audio.filter")
+    with open(af_script, "w", encoding="utf-8") as f:
+        f.write(afilter)
+
+    run(
+        [
+            "ffmpeg", "-y", "-i", master_voice,
+            "-filter_complex_script", af_script,
+            "-map", "[aout]",
+            "-c:a", "aac", "-b:a", "192k",
+            out_aac,
+        ],
+        timeout=600,
+    )
+    return media_duration(out_aac)
 
 
 def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     """
-    Full-Video <=10 Time-Frame Speed-Sync Engine:
+    Zero-Silence Continuous-Voice & Speed-Balanced Full-Video Engine:
     1. Splits the full video into N <= 10 contiguous time frames.
-    2. Generates continuous Sinhala narration for those exact N frames (with Intro
-       folded smoothly into Frame 1 and Outro into the Final Frame).
-    3. Voices each frame cleanly at natural 1.0x speed.
-    4. Speeds up or slows down each full video frame to match its voice duration
-       exactly, then joins all N frames seamlessly.
+    2. Generates continuous Sinhala narration for those exact N frames (Intro
+       folded into Frame 1, Outro into Final Frame).
+    3. Voices each frame cleanly at 1.0x speed with dead silences removed.
+    4. Speeds up or slows down each FULL video frame to match its exact voice
+       window (accounting for the 40ms audio crossfade), so total video == total
+       continuous voice with ZERO silent areas anywhere!
     """
-    print(f"Editing video ({VIDEO_MODE} mode, <= {MAX_TIME_FRAMES} Time-Frames Full-Video Speed Sync)...")
+    print(f"Editing video ({VIDEO_MODE} mode, <= {MAX_TIME_FRAMES} Frames Zero-Silence Speed Sync)...")
 
     dur = media_duration(video)
     if dur <= 0:
@@ -1859,7 +1897,6 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     print(f"Full video ({dur:.1f}s) split into {len(chapters)} time frames (max {MAX_TIME_FRAMES}). Writing continuous Sinhala story...")
     story_chapters = write_continuous_sinhala_story(chapters, title)
 
-    # Fold Intro into Frame 1 and Outro into Final Frame for completely seamless voice flow
     if story_chapters:
         if INTRO_TEXT.strip():
             story_chapters[0] = f"{INTRO_TEXT.strip()} {story_chapters[0]}"
@@ -1871,48 +1908,83 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
         if (TTS_ENGINE == "gemini" and GEMINI_API_KEYS)
         else f"Edge-TTS ({VOICE})"
     )
-    print(f"Voicing & speed-syncing {len(chapters)} frames via {engine_label}...")
+    print(f"Voicing & speed-balancing {len(chapters)} frames via {engine_label}...")
 
-    scene_mp4s = []
-    for idx, (ch, ch_script) in enumerate(zip(chapters, story_chapters)):
+    xfade_sec = 0.04
+    voice_clips = []
+    voice_durs = []
+
+    for idx, ch_script in enumerate(story_chapters):
         ch_mp3 = os.path.join(wd, f"scene_audio_{idx:02d}.mp3")
         synthesize_chapter_audio(ch_script, ch_mp3, wd, prefix=f"sc{idx:02d}")
+        a_dur = max(media_duration(ch_mp3), 0.5)
+        voice_clips.append(ch_mp3)
+        voice_durs.append(a_dur)
 
-        scene_mp4 = os.path.join(wd, f"scene_locked_{idx:02d}.mp4")
-        _render_locked_scene_clip(
+    # 2. Build ONE uninterrupted continuous master audio track across the full video
+    master_aac = os.path.join(wd, "master_audio.m4a")
+    master_audio_dur = _build_continuous_master_audio(voice_clips, master_aac, wd, xfade_sec=xfade_sec)
+
+    # 3. Render each full video part speed-adjusted to match its exact voice window
+    scene_video_mp4s = []
+    num_frames = len(chapters)
+    for idx, (ch, a_dur) in enumerate(zip(chapters, voice_durs)):
+        # Subtract crossfade overlap on non-last frames so video boundaries stay 100% locked
+        v_target = max(0.35, a_dur - (xfade_sec if idx < num_frames - 1 else 0.0))
+        scene_v_mp4 = os.path.join(wd, f"scene_video_{idx:02d}.mp4")
+        _render_speed_balanced_video_part(
             video,
             ch["start"],
             ch["end"],
-            ch_mp3,
-            scene_mp4,
+            v_target,
+            scene_v_mp4,
             wm_path,
             wd,
             scene_idx=idx,
             is_first=(idx == 0),
-            is_last=(idx == len(chapters) - 1),
+            is_last=(idx == num_frames - 1),
         )
-        scene_mp4s.append(scene_mp4)
+        scene_video_mp4s.append(scene_v_mp4)
 
-    # 3. Seamlessly join all speed-synced frames into final MP4
-    if len(scene_mp4s) == 1:
-        shutil.copy2(scene_mp4s[0], out)
+    # 4. Seamlessly concatenate all speed-balanced video parts
+    joined_video = os.path.join(wd, "joined_video_only.mp4")
+    if len(scene_video_mp4s) == 1:
+        shutil.copy2(scene_video_mp4s[0], joined_video)
     else:
         join_list = os.path.join(wd, "join_scenes.txt")
         with open(join_list, "w", encoding="utf-8") as jf:
-            for sp in scene_mp4s:
-                safe_sp = sp.replace("'", "'\\''")
+            for sp in scene_video_mp4s:
+                safe_sp = sp.replace("'", "'\''")
                 jf.write(f"file '{safe_sp}'\n")
         run(
             [
                 "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", join_list,
-                "-c", "copy", "-movflags", "+faststart", out,
+                "-c", "copy", joined_video,
             ],
             timeout=600,
         )
 
+    # 5. Mux joined speed-balanced video + uninterrupted continuous master audio
+    run(
+        [
+            "ffmpeg", "-y",
+            "-i", joined_video,
+            "-i", master_aac,
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "copy", "-c:a", "copy",
+            "-shortest", "-movflags", "+faststart",
+            out,
+        ],
+        timeout=600,
+    )
+
     if not os.path.exists(out) or os.path.getsize(out) < 20000:
         raise Exception("Final video was not created correctly.")
-    print(f"All {len(scene_mp4s)} frames synced & joined! Final duration: {media_duration(out):.1f}s.")
+    final_dur = media_duration(out)
+    print(
+        f"All {len(scene_video_mp4s)} frames speed-balanced & muxed with continuous voice! "
+        f"Video: {final_dur:.2f}s | Audio: {master_audio_dur:.2f}s (ZERO silence gaps)."
+    )
     return " ".join(story_chapters)[:2400]
 
 
