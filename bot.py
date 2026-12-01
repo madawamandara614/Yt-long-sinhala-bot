@@ -1136,41 +1136,65 @@ def sinhala_phonetic_cleanup(text):
 # Continuous Natural Sinhala Storytelling + Proofreading Engine
 # ==================================================================
 
-def group_segments_into_chapters(segments, total_video_sec, chapter_sec=75.0):
+def group_segments_into_chapters(segments, total_video_sec, chapter_sec=70.0):
     """
-    Divide the original video into ~75-second chronological scenes (using original
-    video timestamps) so each scene's Sinhala narration stays tightly locked to
-    the exact visuals happening in that scene.
+    Pre-split the FULL video [0 .. total_video_sec] into contiguous, non-overlapping
+    chronological timeframes (snapping cuts to transcript sentence boundaries when available)
+    so the original video plays untouched at 1.0x and every timeframe's Sinhala voice
+    locks to its exact [start, end] window.
     """
+    total_dur = max(float(total_video_sec), 5.0)
     if not segments:
         return [
             {
                 "index": 0,
                 "start": 0.0,
-                "end": max(total_video_sec, 10.0),
-                "duration": max(total_video_sec, 10.0),
+                "end": total_dur,
+                "duration": total_dur,
                 "text": "",
             }
         ]
 
-    num_chapters = max(1, min(10, int(round(total_video_sec / chapter_sec)) or 1))
-    span = max(total_video_sec / num_chapters, 20.0)
+    num_chapters = max(1, min(18, int(round(total_dur / chapter_sec)) or 1))
+    ideal_span = total_dur / num_chapters
+
+    # Build contiguous cut points [0.0, c1, c2, ..., total_dur] snapped to transcript breaks
+    cuts = [0.0]
+    for i in range(1, num_chapters):
+        target_t = i * ideal_span
+        best_t = target_t
+        best_diff = 12.0  # snap within +-12s of ideal boundary
+        for seg in segments:
+            s_end = float(seg.get("end", 0.0))
+            diff = abs(s_end - target_t)
+            if diff < best_diff and s_end > cuts[-1] + 15.0 and s_end < total_dur - 15.0:
+                best_diff = diff
+                best_t = s_end
+        cuts.append(best_t)
+    cuts.append(total_dur)
+
     chapters = [
-        {"index": i, "start": i * span, "end": min((i + 1) * span, total_video_sec), "texts": []}
-        for i in range(num_chapters)
+        {"index": i, "start": cuts[i], "end": cuts[i + 1], "texts": []}
+        for i in range(len(cuts) - 1)
     ]
 
     for seg in segments:
-        s_start = float(seg.get("start", 0.0))
+        s_mid = (float(seg.get("start", 0.0)) + float(seg.get("end", seg.get("start", 0.0)))) / 2.0
         txt = (seg.get("text") or "").strip()
         if not txt:
             continue
-        idx = min(num_chapters - 1, max(0, int(s_start // span)))
-        chapters[idx]["texts"].append(txt)
+        placed = False
+        for ch in chapters:
+            if ch["start"] <= s_mid < ch["end"]:
+                ch["texts"].append(txt)
+                placed = True
+                break
+        if not placed and chapters:
+            chapters[-1]["texts"].append(txt)
 
     result = []
     for ch in chapters:
-        dur = max(ch["end"] - ch["start"], 8.0)
+        dur = max(ch["end"] - ch["start"], 1.0)
         result.append(
             {
                 "index": ch["index"],
@@ -1679,27 +1703,23 @@ def _detect_active_video_end(video_path, total_dur):
     return total_dur
 
 
-def _render_locked_scene_clip(video, v_start, v_end, audio_mp3, out_mp4, wm_path, wd, scene_idx, is_last=False):
+def _render_voice_matched_scene(video, v_start, v_end, audio_mp3, out_mp4, wm_path, wd, scene_idx, is_last=False):
     """
-    Lock ONE video scene [v_start, v_end] to its OWN Sinhala audio track (audio_mp3)
-    with ZERO black screens, ZERO frozen frames, and frame-exact audio/video length!
+    Voice-First Exact Video Speed Lock (ZERO silence gaps, ZERO voice speed distortion,
+    ZERO dropped video parts, ZERO black screen):
+    - Keeps the Sinhala voice 100% natural at 1.0x smooth continuous speed.
+    - Plays 100% of this timeframe's original video [v_start, v_end] cleanly by
+      smoothly speeding up or slowing down ONLY the video clip (`exact_speed = v_dur / target_dur`)
+      so the video matches the voice duration to the exact frame!
     """
     a_dur = media_duration(audio_mp3)
     if a_dur <= 0.3:
         a_dur = 2.0
-    v_dur = max(v_end - v_start, 2.0)
+    v_dur = max(v_end - v_start, 1.0)
+    target_dur = a_dur + (0.40 if is_last else 0.0)
 
-    # If Sinhala narration is longer than the scene even at gentle 0.78x video slow-down,
-    # apply a subtle natural audio speed-up (up to 1.15x) so video NEVER runs out of frames!
-    audio_tempo = 1.0
-    max_v_stretch = v_dur / 0.78
-    if a_dur > max_v_stretch:
-        audio_tempo = min(1.15, a_dur / max_v_stretch)
-    eff_a_dur = a_dur / audio_tempo
-    target_dur = eff_a_dur + (0.45 if is_last else 0.12)
-
-    # Guarantee video duration is ALWAYS >= target_dur + 0.25s (eliminates end black screen!)
-    needed_speed = v_dur / (target_dur + 0.25)
+    # Exact video speed so ALL frames of [v_start, v_end] fit target_dur with zero cut & zero black screen
+    exact_speed = v_dur / max(target_dur, 0.5)
 
     if VIDEO_MODE == "vertical":
         w, h = 720, 1280
@@ -1718,76 +1738,33 @@ def _render_locked_scene_clip(video, v_start, v_end, audio_mp3, out_mp4, wm_path
             f"eq=brightness=-0.03:contrast=1.08:saturation=0.92,vignette=PI/4.5"
         )
 
-    fade_fx = f",fade=t=out:st={max(target_dur - 0.6, 0.1):.2f}:d=0.6" if is_last else ""
+    fade_fx = f",fade=t=out:st={max(target_dur - 0.45, 0.1):.2f}:d=0.45" if is_last else ""
 
-    if 0.76 <= needed_speed <= 1.22 or v_dur <= 10.0:
-        # Case A: Smooth speed fit (audio & video naturally match)
-        eff_speed = max(0.55, min(1.22, needed_speed))
-        v_inputs = ["-ss", f"{v_start:.2f}", "-t", f"{v_dur:.2f}", "-i", video]
-        v_chain = (
-            f"[0:v]setpts=(PTS-STARTPTS)/{eff_speed:.4f},{grade},"
-            f"fps=30,trim=duration={target_dur:.3f},setpts=PTS-STARTPTS{fade_fx}[vbase]"
-        )
-        v_cnt = 1
-    elif needed_speed > 1.22:
-        # Case B: Scene video is longer than Sinhala narration -> smooth chronological sub-clips inside THIS scene
-        sub_n = max(2, min(4, int(round(target_dur / 16.0)) or 2))
-        keep_each = (target_dur + 0.30) / sub_n
-        win_each = v_dur / sub_n
-        v_inputs = []
-        prep = []
-        lbls = []
-        for k in range(sub_n):
-            if k == sub_n - 1:
-                s_pos = max(v_start, v_end - keep_each)
-            else:
-                s_pos = min(v_start + k * win_each, max(v_start, v_end - keep_each))
-            v_inputs += ["-ss", f"{s_pos:.2f}", "-t", f"{keep_each:.3f}", "-i", video]
-            prep.append(
-                f"[{k}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-                f"fps=30,setpts=PTS-STARTPTS[c{k}]"
-            )
-            lbls.append(f"[c{k}]")
-        v_chain = (
-            ";".join(prep)
-            + ";"
-            + "".join(lbls)
-            + f"concat=n={sub_n}:v=1:a=0,{grade},fps=30,trim=duration={target_dur:.3f},setpts=PTS-STARTPTS{fade_fx}[vbase]"
-        )
-        v_cnt = sub_n
-    else:
-        # Case C: Narration is still longer than scene -> gently stretch + seamless mirror-loop tail so ZERO black frames occur
-        eff_speed = max(0.75, needed_speed)
-        v_inputs = ["-stream_loop", "-1", "-ss", f"{v_start:.2f}", "-t", f"{v_dur:.2f}", "-i", video]
-        v_chain = (
-            f"[0:v]setpts=(PTS-STARTPTS)/{eff_speed:.4f},{grade},"
-            f"fps=30,trim=duration={target_dur:.3f},setpts=PTS-STARTPTS{fade_fx}[vbase]"
-        )
-        v_cnt = 1
+    # tpad stop_mode=clone=0.25s guards against any 1-frame rounding edge before exact trim
+    v_chain = (
+        f"[0:v]setpts=(PTS-STARTPTS)/{exact_speed:.6f},{grade},"
+        f"fps=30,tpad=stop_mode=clone:stop_duration=0.25,"
+        f"trim=0:{target_dur:.4f},setpts=PTS-STARTPTS{fade_fx}[vbase]"
+    )
 
-    wm_idx = v_cnt
-    a_idx = v_cnt + 1
-    inputs = [*v_inputs, "-i", wm_path, "-i", audio_mp3]
-
-    tempo_fx = f"atempo={audio_tempo:.4f}," if audio_tempo > 1.005 else ""
-    afade = f",afade=t=out:st={max(target_dur - 0.6, 0.1):.2f}:d=0.6" if is_last else ""
+    afade = f",afade=t=out:st={max(target_dur - 0.45, 0.1):.2f}:d=0.45" if is_last else ""
     if ADD_DARK_AMBIENCE:
         a_chain = (
-            f"[{a_idx}:a]{tempo_fx}aresample=44100,aformat=channel_layouts=stereo,volume=1.30[voice];"
-            f"sine=frequency=55:sample_rate=44100:duration={target_dur:.2f}[d1];"
-            f"sine=frequency=58.2:sample_rate=44100:duration={target_dur:.2f}[d2];"
+            f"[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.30[voice];"
+            f"sine=frequency=55:sample_rate=44100:duration={target_dur:.3f}[d1];"
+            f"sine=frequency=58.2:sample_rate=44100:duration={target_dur:.3f}[d2];"
             f"[d1][d2]amix=inputs=2:normalize=0,lowpass=f=160,volume=0.024,"
             f"aformat=channel_layouts=stereo[drone];"
             f"[voice][drone]amix=inputs=2:duration=first:dropout_transition=0:normalize=0{afade},"
-            f"alimiter=limit=0.95,apad,atrim=duration={target_dur:.3f},asetpts=PTS-STARTPTS[aout]"
+            f"alimiter=limit=0.95,apad,atrim=0:{target_dur:.4f},asetpts=PTS-STARTPTS[aout]"
         )
     else:
         a_chain = (
-            f"[{a_idx}:a]{tempo_fx}aresample=44100,aformat=channel_layouts=stereo,volume=1.30{afade},"
-            f"alimiter=limit=0.95,apad,atrim=duration={target_dur:.3f},asetpts=PTS-STARTPTS[aout]"
+            f"[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.30{afade},"
+            f"alimiter=limit=0.95,apad,atrim=0:{target_dur:.4f},asetpts=PTS-STARTPTS[aout]"
         )
 
-    fc = f"{v_chain};[vbase][{wm_idx}:v]overlay=0:0:shortest=1,format=yuv420p[vout];{a_chain}"
+    fc = f"{v_chain};[vbase][1:v]overlay=0:0:shortest=1,format=yuv420p[vout];{a_chain}"
     fc_f = os.path.join(wd, f"scene_{scene_idx:02d}.filter")
     with open(fc_f, "w", encoding="utf-8") as f:
         f.write(fc)
@@ -1795,10 +1772,12 @@ def _render_locked_scene_clip(video, v_start, v_end, audio_mp3, out_mp4, wm_path
     run(
         [
             "ffmpeg", "-y",
-            *inputs,
+            "-ss", f"{v_start:.3f}", "-t", f"{v_dur:.3f}", "-i", video,
+            "-i", wm_path,
+            "-i", audio_mp3,
             "-filter_complex_script", fc_f,
             "-map", "[vout]", "-map", "[aout]",
-            "-t", f"{target_dur:.3f}",
+            "-t", f"{target_dur:.4f}",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
             "-r", "30", "-video_track_timescale", "30000",
             "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
@@ -1806,17 +1785,21 @@ def _render_locked_scene_clip(video, v_start, v_end, audio_mp3, out_mp4, wm_path
         ],
         timeout=900,
     )
-    print(f"   -> Scene {scene_idx + 1} locked & rendered: orig [{v_start:.0f}s-{v_end:.0f}s] -> synced {target_dur:.1f}s (atempo={audio_tempo:.2f}x).")
+    print(
+        f"   -> Timeframe {scene_idx + 1}: orig [{v_start:.1f}s-{v_end:.1f}s] ({v_dur:.1f}s) "
+        f"-> video speed {exact_speed:.2f}x to match smooth 1.0x voice ({target_dur:.1f}s)."
+    )
 
 
 def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     """
-    Per-Scene Locked Audio-Video Sync Engine:
-    Every ~95s chapter of the original video is narrated in continuous spoken Sinhala
-    and locked directly to ITS OWN video window [start, end], then seamlessly concatenated.
-    Result: visuals ALWAYS match the narration, zero dead silence, exact simultaneous end!
+    Voice-First Smooth Storytelling Engine:
+    1. Pre-splits the full active video into chronological timeframes on transcript boundaries.
+    2. Generates continuous, natural 1.0x Sinhala narration per timeframe (ZERO silence gaps).
+    3. Adjusts ONLY each video timeframe's speed (faster or slower) to match its exact Sinhala
+       voice duration so 100% of the video plays smoothly in sync with the narration!
     """
-    print(f"Editing video ({VIDEO_MODE} mode, Per-Scene Locked Audio-Video Sync)...")
+    print(f"Editing video ({VIDEO_MODE} mode, Voice-First Video Speed Sync — Zero Silence)...")
 
     raw_dur = media_duration(video)
     if raw_dur <= 0:
@@ -1827,33 +1810,33 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     wm_path = os.path.join(wd, "watermark.png")
     make_watermark_overlay(wm_path, w, h)
 
-    # 1. Fetch timestamped transcript & group into ~95s chronological scenes
+    # 1. Fetch timestamped transcript & pre-split the full active video into contiguous timeframes
     segments = fetch_youtube_transcript(vid, wd)
     if not segments:
         segments = transcribe_long_audio_groq(video, wd)
 
-    chapters = group_segments_into_chapters(segments, dur, chapter_sec=75.0)
-    print(f"Video ({dur:.0f}s) split into {len(chapters)} locked scenes. Writing continuous Sinhala story...")
+    chapters = group_segments_into_chapters(segments, dur, chapter_sec=70.0)
+    print(f"Full video ({dur:.0f}s) pre-split into {len(chapters)} timeframes. Writing continuous Sinhala story...")
     story_chapters = write_continuous_sinhala_story(chapters, title)
 
-    # 2. Voice Intro, each Scene, and Outro
+    # 2. Voice Intro, each Timeframe, and Outro at 100% natural 1.0x speed
     t_intro = os.path.join(wd, "intro.mp3")
     t_outro = os.path.join(wd, "outro.mp3")
     make_natural_sinhala_tts(INTRO_TEXT, t_intro)
     make_natural_sinhala_tts(OUTRO_TEXT, t_outro)
 
-    gap_p = os.path.join(wd, "gap_035.mp3")
-    silent_audio(gap_p, 0.35)
+    gap_p = os.path.join(wd, "gap_020.mp3")
+    silent_audio(gap_p, 0.20)
 
     engine_label = f"Gemini 3.8 Flash TTS ({GEMINI_TTS_VOICE})" if (TTS_ENGINE == "gemini" and GEMINI_API_KEYS) else f"Edge-TTS ({VOICE})"
-    print(f"Voicing & locking {len(chapters)} scenes via {engine_label}...")
+    print(f"Voicing & video-speed-matching {len(chapters)} timeframes via {engine_label}...")
 
     scene_mp4s = []
     for idx, (ch, ch_script) in enumerate(zip(chapters, story_chapters)):
         ch_mp3 = os.path.join(wd, f"scene_audio_{idx:02d}.mp3")
         synthesize_chapter_audio(ch_script, ch_mp3, wd, prefix=f"sc{idx:02d}")
 
-        # Attach Intro cleanly to Scene 1 and Outro cleanly to Final Scene
+        # Attach Intro cleanly to Timeframe 1 and Outro cleanly to Final Timeframe
         final_scene_audio = ch_mp3
         seq_parts = []
         if idx == 0 and os.path.exists(t_intro) and media_duration(t_intro) > 0.2:
@@ -1873,8 +1856,8 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
                 timeout=180,
             )
 
-        scene_mp4 = os.path.join(wd, f"scene_locked_{idx:02d}.mp4")
-        _render_locked_scene_clip(
+        scene_mp4 = os.path.join(wd, f"scene_synced_{idx:02d}.mp4")
+        _render_voice_matched_scene(
             video,
             ch["start"],
             ch["end"],
@@ -1887,7 +1870,7 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
         )
         scene_mp4s.append(scene_mp4)
 
-    # 3. Seamlessly join all locked scenes into final MP4 (fast stream copy — zero quality loss!)
+    # 3. Seamlessly join all voice-matched video timeframes into final MP4
     if len(scene_mp4s) == 1:
         shutil.copy2(scene_mp4s[0], out)
     else:
@@ -1903,9 +1886,9 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
             timeout=600,
         )
 
-    if not os.path.exists(out) or os.path.getsize(out) < 20000:
+    if not os.path.exists(out) or os.path.getsize(out) < 5000:
         raise Exception("Final video was not created correctly.")
-    print(f"All {len(scene_mp4s)} scenes locked & joined! Final duration: {media_duration(out):.1f}s.")
+    print(f"All {len(scene_mp4s)} timeframes synced to smooth 1.0x voice! Final duration: {media_duration(out):.1f}s.")
 
 
 def generate_cf_horror_bg(orig_title, out_path):
