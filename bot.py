@@ -165,6 +165,7 @@ SPOOKY_AUDIO_FX = os.getenv("SPOOKY_AUDIO_FX", "true").lower() == "true"
 ADD_DARK_AMBIENCE = os.getenv("ADD_DARK_AMBIENCE", "true").lower() == "true"
 
 WORDS_PER_SECOND = float(os.getenv("WORDS_PER_SECOND", "1.55"))
+MAX_TIMEFRAMES = int(os.getenv("MAX_TIMEFRAMES", "10"))             # Max <= 10 voice & video timeframes
 
 INTRO_TEXT = os.getenv(
     "INTRO_TEXT",
@@ -1136,7 +1137,7 @@ def sinhala_phonetic_cleanup(text):
 # Continuous Natural Sinhala Storytelling + Proofreading Engine
 # ==================================================================
 
-def group_segments_into_chapters(segments, total_video_sec, chapter_sec=70.0):
+def group_segments_into_chapters(segments, total_video_sec, chapter_sec=75.0):
     """
     Pre-split the FULL video [0 .. total_video_sec] into contiguous, non-overlapping
     chronological timeframes (snapping cuts to transcript sentence boundaries when available)
@@ -1155,7 +1156,7 @@ def group_segments_into_chapters(segments, total_video_sec, chapter_sec=70.0):
             }
         ]
 
-    num_chapters = max(1, min(18, int(round(total_dur / chapter_sec)) or 1))
+    num_chapters = max(1, min(MAX_TIMEFRAMES, int(round(total_dur / chapter_sec)) or 1))
     ideal_span = total_dur / num_chapters
 
     # Build contiguous cut points [0.0, c1, c2, ..., total_dur] snapped to transcript breaks
@@ -1815,7 +1816,7 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     if not segments:
         segments = transcribe_long_audio_groq(video, wd)
 
-    chapters = group_segments_into_chapters(segments, dur, chapter_sec=70.0)
+    chapters = group_segments_into_chapters(segments, dur, chapter_sec=75.0)
     print(f"Full video ({dur:.0f}s) pre-split into {len(chapters)} timeframes. Writing continuous Sinhala story...")
     story_chapters = write_continuous_sinhala_story(chapters, title)
 
