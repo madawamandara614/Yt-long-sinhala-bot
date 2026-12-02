@@ -1503,7 +1503,7 @@ def make_natural_sinhala_tts(text, out_path):
             "equalizer=f=3000:t=q:w=1.4:g=2.2,"
             "acompressor=threshold=-18dB:ratio=2.4:attack=15:release=160:makeup=1.4,"
             "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB:"
-            "stop_periods=-1:stop_duration=0.38:stop_threshold=-46dB:leave_silence=0.22,"
+            "stop_periods=-1:stop_duration=0.55:stop_threshold=-46dB,"
             "areverse,"
             "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB,"
             "areverse,"
@@ -1515,7 +1515,7 @@ def make_natural_sinhala_tts(text, out_path):
             "highpass=f=70,equalizer=f=3000:t=q:w=1.4:g=1.6,"
             "acompressor=threshold=-18dB:ratio=2.2:attack=15:release=160:makeup=1.2,"
             "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB:"
-            "stop_periods=-1:stop_duration=0.38:stop_threshold=-46dB:leave_silence=0.22,"
+            "stop_periods=-1:stop_duration=0.55:stop_threshold=-46dB,"
             "areverse,"
             "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB,"
             "areverse,"
@@ -1523,10 +1523,18 @@ def make_natural_sinhala_tts(text, out_path):
         )
 
     try:
-        run(
-            ["ffmpeg", "-y", "-i", raw_tts, "-filter:a", afilter, "-c:a", "libmp3lame", "-b:a", "192k", out_path],
-            timeout=180,
-        )
+        try:
+            run(
+                ["ffmpeg", "-y", "-i", raw_tts, "-filter:a", afilter, "-c:a", "libmp3lame", "-b:a", "192k", out_path],
+                timeout=180,
+            )
+        except Exception as fe:
+            print(f"TTS filter fallback triggered ({str(fe)[:120]}), retrying with safe audio filter...")
+            safe_filter = "aresample=44100,aformat=channel_layouts=stereo,highpass=f=70,alimiter=limit=0.95"
+            run(
+                ["ffmpeg", "-y", "-i", raw_tts, "-filter:a", safe_filter, "-c:a", "libmp3lame", "-b:a", "192k", out_path],
+                timeout=180,
+            )
     finally:
         if os.path.exists(raw_tts):
             os.remove(raw_tts)
