@@ -1,3 +1,4 @@
+```python
 import os
 import re
 import sys
@@ -94,11 +95,11 @@ MIN_VIDEO_DURATION = int(os.getenv("MIN_VIDEO_DURATION", "120"))     # Skip Shor
 MAX_VIDEO_DURATION = int(os.getenv("MAX_VIDEO_DURATION", "1800"))    # Strictly under 30 min (< 1800s)
 CHANNEL_SCAN_LIMIT = int(os.getenv("CHANNEL_SCAN_LIMIT", "200"))
 
-# Time-Frame Splitting & Full-Video Speed Sync Settings (<= 10 frames)
-MAX_TIME_FRAMES = max(1, min(10, int(os.getenv("MAX_TIME_FRAMES", "10"))))
-TARGET_FRAME_SEC = float(os.getenv("TARGET_FRAME_SEC", "120.0"))     # ~2 min per frame, capped at <= 10 frames
-MIN_VIDEO_SPEED = float(os.getenv("MIN_VIDEO_SPEED", "0.20"))        # Smooth slowdown limit (no silence)
-MAX_VIDEO_SPEED = float(os.getenv("MAX_VIDEO_SPEED", "8.00"))        # Smooth speedup limit (no silence)
+# Time-Frame Splitting & Natural Speed-Sync Settings (<= 15 frames, 0.80x - 2.00x)
+MAX_TIME_FRAMES = max(1, min(15, int(os.getenv("MAX_TIME_FRAMES", "15"))))
+TARGET_FRAME_SEC = float(os.getenv("TARGET_FRAME_SEC", "85.0"))      # ~60-90s per frame, capped at <= 15 frames
+MIN_VIDEO_SPEED = float(os.getenv("MIN_VIDEO_SPEED", "0.80"))        # Natural slowdown floor
+MAX_VIDEO_SPEED = float(os.getenv("MAX_VIDEO_SPEED", "2.00"))        # Natural speedup ceiling
 
 GEMINI_API_KEYS = [
     k.strip()
@@ -169,7 +170,7 @@ VOICE_RATE = os.getenv("TTS_RATE", "-3%").strip()
 SPOOKY_AUDIO_FX = os.getenv("SPOOKY_AUDIO_FX", "true").lower() == "true"
 ADD_DARK_AMBIENCE = os.getenv("ADD_DARK_AMBIENCE", "true").lower() == "true"
 
-WORDS_PER_SECOND = float(os.getenv("WORDS_PER_SECOND", "1.95"))
+WORDS_PER_SECOND = float(os.getenv("WORDS_PER_SECOND", "2.25"))
 
 INTRO_TEXT = os.getenv(
     "INTRO_TEXT",
@@ -1136,7 +1137,7 @@ def group_segments_into_chapters(segments, total_video_sec, max_frames=None, tar
     the exact same number of parts (<= 10), with zero skipped footage.
     """
     total_dur = max(float(total_video_sec), 1.0)
-    max_f = max(1, min(10, int(max_frames if max_frames is not None else MAX_TIME_FRAMES)))
+    max_f = max(1, min(15, int(max_frames if max_frames is not None else MAX_TIME_FRAMES)))
     t_sec = max(30.0, float(target_frame_sec if target_frame_sec is not None else TARGET_FRAME_SEC))
 
     # Choose 1..max_f frames (always <= 10) proportional to video length
@@ -1736,8 +1737,13 @@ def make_watermark_overlay(path, w, h):
 def _render_speed_balanced_video_part(video, v_start, v_end, target_dur, out_mp4, wm_path, wd, scene_idx, is_first=False, is_last=False):
     """
     Render ONE video time-frame [v_start, v_end] as a video-only clip whose exact
-    duration equals target_dur by smoothly speeding up or slowing down the FULL
-    segment (setpts). NEVER adds silent gaps or drops footage.
+    duration equals target_dur while keeping playback speed strictly inside the
+    natural range [MIN_VIDEO_SPEED, MAX_VIDEO_SPEED] (0.80x - 2.00x):
+    - Within 0.80x..2.00x: smoothly speeds up or slows down the FULL segment.
+    - Above 2.00x: caps speed at a natural 1.50x and pulls 2-3 evenly spaced
+      sub-clips from inside THIS exact [v_start, v_end] frame (zero fast-forward!).
+    - Below 0.80x: slows smoothly to 0.80x and gently holds the final frame.
+    Result: exact sync to voice, ZERO silence, natural visual pacing.
     """
     v_dur = max(v_end - v_start, 0.5)
     t_dur = max(float(target_dur), 0.35)
@@ -1759,25 +1765,60 @@ def _render_speed_balanced_video_part(video, v_start, v_end, target_dur, out_mp4
             f"eq=brightness=-0.04:contrast=1.08:saturation=0.90,vignette=PI/4.5"
         )
 
-    # Exact speed factor to stretch/compress FULL video part to match voice duration
     needed_speed = v_dur / t_dur
-    eff_speed = max(MIN_VIDEO_SPEED, min(MAX_VIDEO_SPEED, needed_speed))
-    rendered_v_dur = v_dur / eff_speed
-
-    # If video hit MIN_VIDEO_SPEED on an extremely long voice clip, gently clone tail frame
-    tpad_fx = ""
-    if rendered_v_dur < t_dur - 0.04:
-        extra_pad = max(0.08, t_dur - rendered_v_dur + 0.1)
-        tpad_fx = f",tpad=stop_mode=clone:stop_duration={extra_pad:.2f}"
-
     vfade_in = "fade=t=in:st=0:d=0.4," if is_first else ""
     vfade_out = f",fade=t=out:st={max(t_dur - 0.7, 0.1):.2f}:d=0.7" if is_last else ""
 
-    fc = (
-        f"[0:v]setpts=(PTS-STARTPTS)/{eff_speed:.6f},fps=30,"
-        f"{vfade_in}{grade}{tpad_fx}{vfade_out}[vbase];"
-        f"[vbase][1:v]overlay=0:0,format=yuv420p[vout]"
-    )
+    if needed_speed <= MAX_VIDEO_SPEED:
+        # Smooth full-segment speed balance (clamped safely at MIN_VIDEO_SPEED..MAX_VIDEO_SPEED)
+        eff_speed = max(MIN_VIDEO_SPEED, min(MAX_VIDEO_SPEED, needed_speed))
+        rendered_v_dur = v_dur / eff_speed
+        tpad_fx = ""
+        if rendered_v_dur < t_dur - 0.04:
+            extra_pad = max(0.08, t_dur - rendered_v_dur + 0.1)
+            tpad_fx = f",tpad=stop_mode=clone:stop_duration={extra_pad:.2f}"
+
+        v_inputs = ["-ss", f"{v_start:.3f}", "-t", f"{v_dur:.3f}", "-i", video]
+        wm_idx = 1
+        fc = (
+            f"[0:v]setpts=(PTS-STARTPTS)/{eff_speed:.6f},fps=30,"
+            f"{vfade_in}{grade}{tpad_fx}{vfade_out}[vbase];"
+            f"[vbase][{wm_idx}:v]overlay=0:0,format=yuv420p[vout]"
+        )
+        mode_note = f"{eff_speed:.2f}x full-part"
+    else:
+        # Video is >2x longer than voice: cap speed at natural 1.50x and sample 2-3 evenly
+        # spaced sub-clips INSIDE [v_start, v_end] so it never looks like fast-forward
+        eff_speed = min(1.50, MAX_VIDEO_SPEED)
+        sub_n = max(2, min(3, int(round(t_dur / 12.0)) or 2))
+        out_each = t_dur / sub_n
+        src_each = min(v_dur / sub_n, out_each * eff_speed)
+        win_each = v_dur / sub_n
+
+        v_inputs = []
+        prep = []
+        lbls = []
+        for k in range(sub_n):
+            if k == sub_n - 1:
+                s_pos = max(v_start, v_end - src_each)
+            else:
+                s_pos = min(v_start + k * win_each, max(v_start, v_end - src_each))
+            v_inputs += ["-ss", f"{s_pos:.3f}", "-t", f"{src_each:.3f}", "-i", video]
+            prep.append(
+                f"[{k}:v]setpts=(PTS-STARTPTS)/{eff_speed:.6f},fps=30,"
+                f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}[c{k}]"
+            )
+            lbls.append(f"[c{k}]")
+
+        wm_idx = sub_n
+        fc = (
+            ";".join(prep) + ";"
+            + "".join(lbls)
+            + f"concat=n={sub_n}:v=1:a=0,{vfade_in}{grade}{vfade_out}[vbase];"
+            + f"[vbase][{wm_idx}:v]overlay=0:0,format=yuv420p[vout]"
+        )
+        mode_note = f"{eff_speed:.2f}x capped ({sub_n} sub-clips)"
+
     fc_f = os.path.join(wd, f"scene_v_{scene_idx:02d}.filter")
     with open(fc_f, "w", encoding="utf-8") as f:
         f.write(fc)
@@ -1785,7 +1826,7 @@ def _render_speed_balanced_video_part(video, v_start, v_end, target_dur, out_mp4
     run(
         [
             "ffmpeg", "-y",
-            "-ss", f"{v_start:.3f}", "-t", f"{v_dur:.3f}", "-i", video,
+            *v_inputs,
             "-i", wm_path,
             "-filter_complex_script", fc_f,
             "-map", "[vout]", "-an",
@@ -1798,7 +1839,7 @@ def _render_speed_balanced_video_part(video, v_start, v_end, target_dur, out_mp4
     )
     print(
         f"   -> Frame {scene_idx + 1} balanced: orig [{v_start:.1f}s-{v_end:.1f}s] ({v_dur:.1f}s) "
-        f"at {eff_speed:.2f}x speed -> exact voice window {t_dur:.2f}s (ZERO silence)."
+        f"[{mode_note}] -> exact voice window {t_dur:.2f}s (ZERO silence)."
     )
 
 
@@ -2591,3 +2632,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+```
