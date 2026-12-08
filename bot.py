@@ -13,7 +13,7 @@ import tempfile
 import subprocess
 import xml.etree.ElementTree as ET
 import requests
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
 
 # Ensure live unbuffered logs on GitHub Actions
 if hasattr(sys.stdout, "reconfigure"):
@@ -94,11 +94,11 @@ MIN_VIDEO_DURATION = int(os.getenv("MIN_VIDEO_DURATION", "120"))     # Skip Shor
 MAX_VIDEO_DURATION = int(os.getenv("MAX_VIDEO_DURATION", "1800"))    # Strictly under 30 min (< 1800s)
 CHANNEL_SCAN_LIMIT = int(os.getenv("CHANNEL_SCAN_LIMIT", "200"))
 
-# Time-Frame Splitting & Natural Speed-Sync Settings (<= 15 frames, 0.80x - 2.00x)
-MAX_TIME_FRAMES = max(1, min(15, int(os.getenv("MAX_TIME_FRAMES", "15"))))
-TARGET_FRAME_SEC = float(os.getenv("TARGET_FRAME_SEC", "85.0"))      # ~60-90s per frame, capped at <= 15 frames
-MIN_VIDEO_SPEED = float(os.getenv("MIN_VIDEO_SPEED", "0.80"))        # Natural slowdown floor
-MAX_VIDEO_SPEED = float(os.getenv("MAX_VIDEO_SPEED", "2.00"))        # Natural speedup ceiling
+# Tighter Sentence-Aligned Scene Sync Settings (Natural 0.72x - 1.38x speed — ZERO cartoon fast-forward!)
+MAX_TIME_FRAMES = max(1, min(20, int(os.getenv("MAX_TIME_FRAMES", "18"))))
+TARGET_FRAME_SEC = float(os.getenv("TARGET_FRAME_SEC", "48.0"))      # Tighter ~45-55s scenes for pinpoint sync
+MIN_VIDEO_SPEED = float(os.getenv("MIN_VIDEO_SPEED", "0.72"))        # Smooth atmospheric slow floor (no freezes)
+MAX_VIDEO_SPEED = float(os.getenv("MAX_VIDEO_SPEED", "1.38"))        # Natural cinematic speed cap (no cartoon speed)
 
 GEMINI_API_KEYS = [
     k.strip()
@@ -110,7 +110,7 @@ GEMINI_MODELS = [
     m.strip()
     for m in os.getenv(
         "GEMINI_MODELS",
-        "gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite",
+        "gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite,gemini-2.5-flash",
     ).split(",")
     if m.strip()
 ]
@@ -123,12 +123,12 @@ GEMINI_TTS_MODELS = [
     ).split(",")
     if m.strip()
 ]
-GEMINI_TTS_VOICE = os.getenv("GEMINI_TTS_VOICE", "Charon").strip()   # Deep male narrator voice
+GEMINI_TTS_VOICE = os.getenv("GEMINI_TTS_VOICE", "Charon").strip()
 GEMINI_TTS_STYLE = os.getenv(
     "GEMINI_TTS_STYLE",
-    "Clear, deep, calm, suspenseful Sinhala male horror storyteller with crystal-clear pronunciation and smooth natural human pacing",
+    "Clear, deep, calm, suspenseful Sinhala male horror storyteller with crystal-clear pronunciation, natural breathing pauses, and smooth human emotional pacing",
 ).strip()
-TTS_ENGINE = os.getenv("TTS_ENGINE", "gemini").strip().lower()       # "gemini" (primary + edge fallback) or "edge"
+TTS_ENGINE = os.getenv("TTS_ENGINE", "gemini").strip().lower()
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 RAPIDAPI_KEY = os.getenv("RAPIDAPI_KEY", "").strip()
@@ -160,22 +160,22 @@ PER_RUN = int(os.getenv("PER_RUN", "1"))
 MAX_TRIES = int(os.getenv("MAX_TRIES", "3"))
 
 VIDEO_MODE = os.getenv("VIDEO_MODE", "landscape").strip().lower()
-SPEED = float(os.getenv("VIDEO_SPEED", "1.02"))
 
-# Edge-TTS Fallback Settings (si-LK-SameeraNeural — tuned for clear, smooth Sinhala)
+# Edge-TTS Fallback Settings (si-LK-SameeraNeural)
 VOICE = os.getenv("TTS_VOICE", "si-LK-SameeraNeural").strip()
 VOICE_PITCH = os.getenv("TTS_PITCH", "-1Hz").strip()
-VOICE_RATE = os.getenv("TTS_RATE", "-3%").strip()
+VOICE_RATE = os.getenv("TTS_RATE", "-2%").strip()
 SPOOKY_AUDIO_FX = os.getenv("SPOOKY_AUDIO_FX", "true").lower() == "true"
 ADD_DARK_AMBIENCE = os.getenv("ADD_DARK_AMBIENCE", "true").lower() == "true"
 
-WORDS_PER_SECOND = float(os.getenv("WORDS_PER_SECOND", "2.25"))
+WORDS_PER_SECOND = float(os.getenv("WORDS_PER_SECOND", "2.15"))
+CHAPTER_PAUSE_SEC = float(os.getenv("CHAPTER_PAUSE_SEC", "0.18"))    # Natural human breath between scenes
 
-# Empty by default so Frame 1 opens immediately with a viral 15s cold-open hook (maximizes AVD/retention)
+# Empty by default so Frame 1 opens directly with a viral 15s cold-open hook
 INTRO_TEXT = os.getenv("INTRO_TEXT", "").strip()
 OUTRO_TEXT = os.getenv(
     "OUTRO_TEXT",
-    "ඉතින් මේ අභිරහස් කතාව ගැන ඔයාලට මොකද හිතෙන්නේ? තවත් මේ වගේ භයානක කතා අහන්න අපිව සබ්ස්ක්‍රයිබ් කරලා එකතු වෙන්න.",
+    "ඉතින් මේ අභිරහස් කතාව ගැන ඔයාලට මොකද හිතෙන්නේ? පහළින් කමෙන්ට් කරලා, තවත් මේ වගේ භයානක කතා අහන්න අපිව සබ්ස්ක්‍රයිබ් කරලා එකතු වෙන්න.",
 )
 
 BRAND_WATERMARK = os.getenv("BRAND_WATERMARK", "").strip()
@@ -377,12 +377,12 @@ def media_duration(path):
 
 
 def silent_audio(path, seconds=0.4):
-    sec = max(float(seconds), 0.1)
+    sec = max(float(seconds), 0.05)
     run(
         [
             "ffmpeg", "-y", "-f", "lavfi",
-            "-i", f"anullsrc=r=44100:cl=stereo:d={sec:.2f}",
-            "-c:a", "libmp3lame", "-b:a", "128k", path,
+            "-i", f"anullsrc=r=44100:cl=stereo:d={sec:.3f}",
+            "-c:a", "libmp3lame", "-b:a", "192k", path,
         ],
         timeout=60,
     )
@@ -1031,7 +1031,7 @@ def groq_chat(system_prompt, user_prompt, max_tokens=3000):
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
-                "temperature": 0.7,
+                "temperature": 0.65,
                 "max_tokens": max_tokens,
             }
             r = requests.post(url, headers=headers, json=payload, timeout=90)
@@ -1041,7 +1041,7 @@ def groq_chat(system_prompt, user_prompt, max_tokens=3000):
             content = (r.json()["choices"][0]["message"].get("content") or "").strip()
             content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
             if content:
-                print(f"   [AI Fallback: Groq {model_name} — check GEMINI_API_KEY for best Sinhala!]")
+                print(f"   [AI Fallback: Groq {model_name}]")
                 return content
         except Exception as e:
             last_err = str(e)
@@ -1111,7 +1111,7 @@ def sinhala_phonetic_cleanup(text):
     t = re.sub(r"\[[^\]]*\]", "", text or "")
     t = re.sub(r"\([^)]*\)", "", t)
     t = re.sub(r"[*_#`~<>|\"“”‘’]", "", t)
-    t = re.sub(r"^(?:Part|Chapter|කොටස)\s*\d+[:.\-\s]*", "", t, flags=re.IGNORECASE | re.MULTILINE)
+    t = re.sub(r"^(?:Part|Chapter|Scene|කොටස|දර්ශනය)\s*\d+[:.\-\s]*", "", t, flags=re.IGNORECASE | re.MULTILINE)
 
     for pattern, repl in _COMMON_PHONETIC_TERMS:
         t = re.sub(pattern, repl, t, flags=re.IGNORECASE)
@@ -1124,26 +1124,53 @@ def sinhala_phonetic_cleanup(text):
 
 
 # ==================================================================
-# Continuous Natural Sinhala Storytelling + Viral Cold-Open Hook
+# Sentence-Aligned Scene Splitting + Story Bible + Seamless Narration
 # ==================================================================
 
 def group_segments_into_chapters(segments, total_video_sec, max_frames=None, target_frame_sec=None):
     """
-    Split the FULL video [0, total_video_sec] into N <= MAX_TIME_FRAMES contiguous,
-    non-overlapping time frames so BOTH the Sinhala voice narration AND the full video
-    are cut into the exact same number of parts, with zero skipped footage.
+    Split the FULL video [0, total_video_sec] at NATURAL SENTENCE BOUNDARIES
+    instead of blindly chopping mid-sentence. Keeps scenes ~45-55s long so visuals
+    and Sinhala storytelling stay tightly locked with smooth transitions.
     """
     total_dur = max(float(total_video_sec), 1.0)
-    max_f = max(1, min(15, int(max_frames if max_frames is not None else MAX_TIME_FRAMES)))
-    t_sec = max(30.0, float(target_frame_sec if target_frame_sec is not None else TARGET_FRAME_SEC))
+    max_f = max(1, min(20, int(max_frames if max_frames is not None else MAX_TIME_FRAMES)))
+    t_sec = max(25.0, float(target_frame_sec if target_frame_sec is not None else TARGET_FRAME_SEC))
 
     num_frames = max(1, min(max_f, int(math.ceil(total_dur / t_sec))))
     span = total_dur / num_frames
 
+    # Snap split points to nearest sentence-ending transcript boundary (within +-12s)
+    boundaries = [0.0]
+    segs_sorted = sorted(segments or [], key=lambda s: float(s.get("start", 0.0)))
+    for i in range(1, num_frames):
+        ideal_t = i * span
+        min_t = max(boundaries[-1] + 12.0, ideal_t - 12.0)
+        max_t = min(total_dur - 12.0, ideal_t + 12.0)
+
+        best_t = ideal_t
+        best_score = float("inf")
+        for seg in segs_sorted:
+            end_t = float(seg.get("end", seg.get("start", 0.0)))
+            if min_t <= end_t <= max_t:
+                txt = (seg.get("text") or "").strip()
+                dist = abs(end_t - ideal_t)
+                # Strongly prefer clean sentence endings (. ? !)
+                penalty = 0.0 if re.search(r"[.!?][\"']?$", txt) else 6.0
+                score = dist + penalty
+                if score < best_score:
+                    best_score = score
+                    best_t = end_t
+        if best_t > boundaries[-1] + 5.0 and best_t < total_dur - 5.0:
+            boundaries.append(best_t)
+        else:
+            boundaries.append(ideal_t)
+    boundaries.append(total_dur)
+
     chapters = []
-    for i in range(num_frames):
-        start_t = i * span
-        end_t = total_dur if i == num_frames - 1 else (i + 1) * span
+    for i in range(len(boundaries) - 1):
+        start_t = boundaries[i]
+        end_t = boundaries[i + 1]
         chapters.append(
             {
                 "index": i,
@@ -1154,13 +1181,19 @@ def group_segments_into_chapters(segments, total_video_sec, max_frames=None, tar
             }
         )
 
-    for seg in segments or []:
-        s_start = float(seg.get("start", 0.0))
+    for seg in segs_sorted:
+        s_mid = (float(seg.get("start", 0.0)) + float(seg.get("end", seg.get("start", 0.0)))) * 0.5
         txt = (seg.get("text") or "").strip()
         if not txt:
             continue
-        idx = min(num_frames - 1, max(0, int(s_start // span)))
-        chapters[idx]["texts"].append(txt)
+        placed = False
+        for ch in chapters:
+            if ch["start"] <= s_mid < ch["end"]:
+                ch["texts"].append(txt)
+                placed = True
+                break
+        if not placed:
+            chapters[-1]["texts"].append(txt)
 
     return [
         {
@@ -1174,24 +1207,63 @@ def group_segments_into_chapters(segments, total_video_sec, max_frames=None, tar
     ]
 
 
-def polish_sinhala_for_tts(raw_script):
-    if not GEMINI_API_KEYS or not raw_script.strip():
+def build_story_bible(chapters, title):
+    """
+    Create a compact Sinhala Story Bible from the full transcript BEFORE writing
+    individual scenes so character names, the central anomaly/object, tone, and
+    narrative arc stay 100% consistent from start to finish.
+    """
+    full_sample = " ".join(ch["text"][:320] for ch in chapters if ch["text"])[:4500]
+    if not full_sample:
+        return ""
+
+    sys_prompt = (
+        "You are a Sri Lankan Sinhala horror/mystery script director. "
+        "Read the full story summary and output a concise 6-line Sinhala 'Story Bible' containing:\n"
+        "- ප්‍රධාන අභිරහස් වස්තුව / සත්වයා (exact Sinhala name to use consistently everywhere)\n"
+        "- ප්‍රධාන චරිත නම් (exact Sinhala phonetic spelling for every character)\n"
+        "- කතාවේ මුල් තත්පර 12ට ගැළපෙන භයානක Hook අදහස\n"
+        "- කතාවේ සමස්ත ගලායාම (ආරම්භය -> මැද -> උච්චතම අවස්ථාව -> අවසානය)\n"
+        "Keep it under 120 words, pure Sinhala."
+    )
+    try:
+        bible = ai_generate(sys_prompt, f"Title: {title}\n\nTranscript highlights:\n{full_sample}", max_tokens=450)
+        if bible:
+            print("Story Bible created for 100% consistent Sinhala flow!")
+            return bible.strip()
+    except Exception as e:
+        print(f"Story Bible note: {str(e)[:100]}")
+    return ""
+
+
+def polish_sinhala_for_tts(raw_script, target_words=None):
+    """
+    Always polish Sinhala narration for crystal-clear human flow, natural spoken
+    Sri Lankan phrasing, proper breath punctuation, and ZERO raw English/digits.
+    """
+    if not raw_script.strip():
+        return ""
+    if not GEMINI_API_KEYS:
         return sinhala_phonetic_cleanup(raw_script)
 
+    len_rule = (
+        f"3. වචන ගණන ආසන්න වශයෙන් වචන {target_words} ක් (උපරිම {int(target_words * 1.12)}) ලෙස රඳවාගන්න — අනවශ්‍ය ලෙස දිග කරන්න හෝ කෙටි කරන්න එපා.\n"
+        if target_words
+        else "3. වාක්‍යවල දිග අඩු කරන්න එපා — කතාවේ සම්පූර්ණ දිග එලෙසම තබාගන්න.\n"
+    )
+
     editor_system = (
-        "ඔබ ශ්‍රී ලංකාවේ ප්‍රවීණ සිංහල භාෂා සංස්කාරකවරයෙක් සහ හඬකැවීම් (Voiceover) පිටපත් සකසන්නෙකි.\n"
-        "පහත සිංහල කතා පිටපත AI කටහඬකට ඉතාම පැහැදිලිව කියවීමට හැකි වන සේ සංස්කරණය කරන්න:\n"
-        "1. සියලුම සිංහල අක්ෂර වින්‍යාස (spelling) සහ ව්‍යාකරණ වැරදි නිවැරදි කර, 100% ස්වභාවික ශ්‍රී ලාංකික කථන සිංහලෙන් ලියන්න.\n"
-        "2. ඉංග්‍රීසි අකුරු (A-Z) හෝ ඉලක්කම් (0-9) එකක්වත් තියන්න එපා! සෑම ඉංග්‍රීසි වචනයක්ම, නමක්ම, සහ ඉලක්කමක්ම "
-        "සිංහලෙන් හරියටම උච්චාරණය වෙන විදියට සිංහල අකුරෙන්ම ලියන්න "
-        "(උදා: SCP-096 -> එස් සී පී බිංදුවයි නවයයි හය, Foundation -> ෆවුන්ඩේෂන්, Keter -> කීටර්, "
-        "Lab -> ලැබ් එක, Security -> සිකියුරිටි, 1995 -> එක්දාස් නවසිය අනූ පහ, 20 -> විස්ස).\n"
-        "3. වාක්‍යවල දිග අඩු කරන්න එපා — කතාවේ සම්පූර්ණ දිග එලෙසම තබාගන්න.\n"
+        "ඔබ ශ්‍රී ලංකාවේ ප්‍රවීණ සිංහල භාෂා සංස්කාරකවරයෙක් සහ YouTube හඬකැවීම් (Voiceover) පිටපත් සකසන්නෙකි.\n"
+        "පහත සිංහල කතා කොටස කියවද්දී කිසිම තැනක හිර නොවී, ඉතාම පැහැදිලිව සහ රසවත්ව ගලා යන සේ සංස්කරණය කරන්න:\n"
+        "1. අස්වාභාවික, කැඩුණු හෝ ඉංග්‍රීසි පරිවර්තන වගේ පෙනෙන වාක්‍ය 100% ස්වභාවික ශ්‍රී ලාංකික කථන සිංහලෙන් සුමටව සකසන්න.\n"
+        "2. ඉංග්‍රීසි අකුරු (A-Z) හෝ ඉලක්කම් (0-9) එකක්වත් තියන්න එපා! සෑම ඉංග්‍රීසි නමක්ම සහ ඉලක්කමක්ම "
+        "සිංහල උච්චාරණයෙන්ම ලියන්න (උදා: SCP-096 -> එස් සී පී බිංදුවයි නවයයි හය, 1995 -> එක්දාස් නවසිය අනූ පහ).\n"
+        + len_rule +
         "4. හුස්ම ගන්න තැන්වලට කොමා (,) සහ තිත් (.) නිවැරදිව යොදන්න. අමතර සටහන් කිසිවක් නොදා සංස්කරණය කළ සිංහල පෙළ පමණක් දෙන්න."
     )
     try:
-        polished = gemini_generate(editor_system, raw_script, max_tokens=4096)
-        if polished and len(polished.split()) >= int(len(raw_script.split()) * 0.7):
+        polished = gemini_generate(editor_system, raw_script, max_tokens=2600)
+        if polished and len(polished.split()) >= int(len(raw_script.split()) * 0.65):
             return sinhala_phonetic_cleanup(polished)
     except Exception as e:
         print(f"Sinhala proofread pass note: {str(e)[:100]}")
@@ -1201,121 +1273,124 @@ def polish_sinhala_for_tts(raw_script):
 
 def write_continuous_sinhala_story(chapters, title):
     """
-    Write seamless spoken Sinhala narration for each chronological time frame.
-    Frame 1 opens with a high-retention 10-15s viral cold-open hook (NO generic intro!).
+    Write seamless, crystal-clear spoken Sinhala narration locked to each scene:
+    - Uses a unified Story Bible so names & facts stay 100% consistent
+    - Connects each frame smoothly to previous tail AND anticipates next scene cleanly
+    - Enforces strict word-count bounds so video never needs cartoon speed or freezes
+    - Always runs a flow-polish pass for smooth, natural Sri Lankan storytelling
     """
+    story_bible = build_story_bible(chapters, title)
+
     system_prompt = (
         "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය යූටියුබ් භයානක හා අභිරහස් කතා (Horror / Mystery) "
         "කියන දක්ෂ සිංහල කථිකයෙකි.\n\n"
-        "ඉතා වැදගත් නීති:\n"
-        "1. 100% නිවැරදි, පැහැදිලි, ස්වභාවික ශ්‍රී ලාංකික කථන සිංහල (Spoken Sinhala) භාවිතා කරන්න. "
-        "'වුණා', 'කළා', 'තිබුණා', 'හැබැයි ඊට පස්සේ...', 'ඇත්තටම එතන වුණේ...' ලෙස මිනිසෙක් කතාවක් කියන රටාවෙන් ලියන්න.\n"
-        "2. කිසිම වෙලාවක 'ආයුබෝවන්', 'අද අපි කතා කරන්න යන්නේ', 'මේ වීඩියෝව බලන්න', 'සබ්ස්ක්‍රයිබ් කරන්න' වැනි "
-        "සාමාන්‍ය YouTube intro වාක්‍ය මුලට දාන්න එපා! පළවෙනි තත්පරයෙන්ම කෙලින්ම කතාවේ භයානකම තැනින් පටන් ගන්න.\n"
-        "3. මෙම කොටසේ ලබා දී ඇති ඉංග්‍රීසි පිටපතේ සිදුවීම් පමණක් අනුපිළිවෙළට විස්තර කරන්න — ඉදිරි සිදුවීම් හෝ වෙනත් කතා අනුමාන කර එකතු කරන්න එපා.\n"
-        "4. ඉංග්‍රීසි අකුරු (A-Z) සහ ඉලක්කම් (0-9) කිසිසේත්ම භාවිතා කරන්න එපා! "
-        "සෑම ඉංග්‍රීසි නමක්ම, SCP අංකයක්ම, සහ ඉලක්කමක්ම සිංහල උච්චාරණයෙන්ම ලියන්න.\n"
-        "5. ඉල්ලා ඇති වචන ගණනට (target words) ඉතා ආසන්නව ලියන්න — වේගවත්ව හා කුතුහලයෙන් කතාව ගෙනියන්න.\n"
-        "6. Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් ඉවත් කරන්න.\n"
-        "7. ඉමෝජි, තරු ලකුණු (*), මාතෘකා, හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා."
+        "අනිවාර්ය නීති:\n"
+        "1. 100% පැහැදිලි, සුමට, ස්වභාවික ශ්‍රී ලාංකික කථන සිංහල (Spoken Sinhala) භාවිතා කරන්න. "
+        "ඉංග්‍රීසි වාක්‍ය වචනෙන් වචනේ පරිවර්තනය කරන්න එපා — මිනිසෙක් ඇත්තටම භයානක කතාවක් රස කරලා කියන රටාවෙන් ලියන්න.\n"
+        "2. කිසිම වෙලාවක 'ආයුබෝවන්', 'අද අපි කතා කරන්න යන්නේ', 'සබ්ස්ක්‍රයිබ් කරන්න' වගේ සාමාන්‍ය intro මුලට දාන්න එපා! "
+        "පළවෙනි තත්පරයෙන්ම කුතුහලය අවුස්සන භයානක සිදුවීමෙන් කෙලින්ම පටන් ගන්න.\n"
+        "3. Story Bible එකේ ඇති නම් සහ වචන කතාව පුරාම එකම විදියට භාවිතා කරන්න.\n"
+        "4. මෙම දර්ශනයේ ලබා දී ඇති ඉංග්‍රීසි පිටපතේ සිදුවීම් පමණක් විස්තර කරන්න (වීඩියෝවේ පෙනෙන දර්ශන සමඟ හරියටම ගැළපෙන්න).\n"
+        "5. ඉංග්‍රීසි අකුරු (A-Z) සහ ඉලක්කම් (0-9) එකක්වත් භාවිතා කරන්න එපා — සියල්ල සිංහල උච්චාරණයෙන් ලියන්න.\n"
+        "6. ඉල්ලා ඇති වචන ගණනට ඉතා නිවැරදිව සමානව ලියන්න (ඕනෑවට වඩා දිග හෝ කෙටි කරන්න එපා).\n"
+        "7. Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් ඉවත් කරන්න.\n"
+        "8. ඉමෝජි, තරු ලකුණු (*), මාතෘකා, හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා."
     )
 
     total_chapters = len(chapters)
     prev_tail = ""
     story_chapters = []
 
-    # Story overview snippet so Frame 1 can craft a killer 15s cold-open hook
-    mid_idx = total_chapters // 2
-    story_gist = " ".join(
-        filter(
-            None,
-            [
-                (chapters[0]["text"][:400] if chapters else ""),
-                (chapters[mid_idx]["text"][:400] if total_chapters > 2 else ""),
-            ],
-        )
-    ).strip()
-
     for idx, ch in enumerate(chapters):
-        target_words = max(25, int(ch["duration"] * WORDS_PER_SECOND))
-        min_words = int(target_words * 0.82)
+        target_words = max(22, int(ch["duration"] * WORDS_PER_SECOND))
+        min_words = max(18, int(target_words * 0.85))
+        max_words = int(target_words * 1.12)
         part_num = idx + 1
+        next_preview = (chapters[idx + 1]["text"][:220] if idx + 1 < total_chapters else "")
 
         if part_num == 1:
             flow_note = (
-                "මෙය වීඩියෝවේ මුල්ම තත්පර 15 (VIRAL HOOK) ඇතුළත් ආරම්භක දර්ශනයයි!\n"
-                "පළවෙනි වාක්‍ය දෙකෙන්ම ප්‍රේක්ෂකයාගේ ඇඟ හිරිවැටෙන, කුතුහලය උපරිමයෙන් අවුස්සන "
-                "ප්‍රශ්නයකින් හෝ භයානක සිදුවීමකින් කෙලින්ම පටන් ගන්න (උදා: 'ඔයාගේ ගෙදර ෆ්‍රිජ් එක ඇතුළෙන් අමුතු සද්දයක් ඇහුණොත් ඔයා ඒක අරිනවද?'). "
-                "ඉන්පසු කෙලින්ම මේ දර්ශනයේ කතාවට බහින්න.\n"
-                f"Story Clues for Hook: {story_gist[:600]}"
+                "මෙය වීඩියෝවේ ආරම්භක දර්ශනයයි (VIRAL HOOK).\n"
+                "පළවෙනි වාක්‍ය දෙකෙන්ම ප්‍රේක්ෂකයාගේ කුතුහලය උපරිමයෙන් අවුස්සන භයානක ප්‍රශ්නයකින් හෝ අනතුරු ඇඟවීමකින් පටන් ගෙන, "
+                "කිසිම බාධාවක් නැතුව සුමටව මේ පළවෙනි දර්ශනයේ කතාවට සම්බන්ධ කරන්න."
             )
         elif part_num == total_chapters:
             flow_note = (
                 f"පෙර දර්ශනය අවසන් වූයේ මෙසේය: \"{prev_tail}\"\n"
-                "එතැනින්ම කතාව දිගටම ගෙනගොස්, අවසාන දර්ශනයට ගැළපෙන තියුණු අවසානයක් දෙන්න."
+                "එතැනින්ම කතාව සුමටව ඉදිරියට ගෙනගොස්, සම්පූර්ණ කතාවට ගැළපෙන තියුණු අවසානයක් දෙන්න."
             )
         else:
             flow_note = (
                 f"පෙර දර්ශනය අවසන් වූයේ මෙසේය: \"{prev_tail}\"\n"
-                "නැවත හැඳින්වීමක් නැතුව එතැනින්ම මේ දර්ශනයේ සිදුවීම් ස්වභාවිකව ඉදිරියට කියන්න."
+                "නැවත හැඳින්වීමක් නොකර, පෙර වාක්‍යයට ස්වභාවිකව ගැළපෙන සේ ('හැබැයි ඊළඟ මොහොතේ...', 'ඒ එක්කම...' වැනි සුමට සම්බන්ධයකින්) "
+                "මේ දර්ශනය ඉදිරියට කියන්න. වාක්‍යය සම්පූර්ණ කර අවසන් කරන්න."
             )
 
-        src_text = ch["text"][:5000] if ch["text"] else f"Describe the eerie visual moment in: {title}"
+        src_text = ch["text"][:4500] if ch["text"] else f"Describe the eerie visual moment in: {title}"
 
         user_prompt = (
             f"Video Title: {title}\n"
             f"Scene {part_num} of {total_chapters} (Video window: {int(ch['start'])}s to {int(ch['end'])}s)\n"
-            f"Target Length: {min_words} to {target_words} Sinhala words.\n"
-            f"{flow_note}\n\n"
-            f"Exact English Transcript for THIS scene ONLY:\n{src_text}\n\n"
-            "Write ONLY pure spoken Sinhala narration matching THIS scene (ZERO English letters, ZERO digits):"
+            f"STRICT Target Length: {min_words} to {max_words} Sinhala words (ideal: ~{target_words}).\n"
+            + (f"\nStory Bible (Keep names/terms 100% consistent):\n{story_bible}\n" if story_bible else "")
+            + f"\n{flow_note}\n"
+            + (f"\nUpcoming Scene Hint (DO NOT narrate yet — only end smoothly toward this): {next_preview}\n" if next_preview else "")
+            + f"\nExact English Transcript for THIS scene ONLY:\n{src_text}\n\n"
+            "Write ONLY pure, smooth spoken Sinhala narration matching THIS scene (ZERO English letters, ZERO digits):"
         )
 
         try:
-            script = sinhala_phonetic_cleanup(ai_generate(system_prompt, user_prompt, max_tokens=2400))
+            script = sinhala_phonetic_cleanup(ai_generate(system_prompt, user_prompt, max_tokens=2200))
         except Exception as e:
             print(f"Scene {part_num} script warning: {str(e)[:120]}")
             script = ""
 
         word_count = len(script.split())
-        if script and word_count < int(target_words * 0.72) and target_words >= 55:
+        # Auto-expand if too short (prevents video speeding up awkwardly)
+        if script and word_count < int(target_words * 0.78) and target_words >= 45:
             try:
                 expand_prompt = (
-                    f"පහත සිංහල දර්ශන විස්තරය දැනට වචන {word_count} ක් පමණයි. මෙම දර්ශනයේ සිදුවීම් පමණක් තව ටිකක් පැහැදිලිව විස්තර කර "
-                    f"වචන {target_words} ක් පමණ වෙනකම් ස්වභාවික කථන සිංහලෙන් සම්පූර්ණ කරන්න (ඉංග්‍රීසි අකුරු/ඉලක්කම් එපා).\n\n"
-                    f"Scene transcript:\n{src_text[:3500]}\n\nCurrent draft:\n{script}"
+                    f"පහත සිංහල දර්ශනය දැනට වචන {word_count} ක් පමණයි. මෙම දර්ශනයේ සිදුවීම් පමණක් තව ටිකක් විස්තරාත්මකව හා "
+                    f"කුතුහලයෙන් ලියා වචන {target_words} ක් පමණ වෙනකම් සම්පූර්ණ කරන්න (ඉංග්‍රීසි අකුරු/ඉලක්කම් එපා).\n\n"
+                    f"Scene transcript:\n{src_text[:3000]}\n\nCurrent draft:\n{script}"
                 )
-                expanded = sinhala_phonetic_cleanup(ai_generate(system_prompt, expand_prompt, max_tokens=2400))
+                expanded = sinhala_phonetic_cleanup(ai_generate(system_prompt, expand_prompt, max_tokens=2200))
                 if len(expanded.split()) > word_count:
                     script = expanded
+                    word_count = len(script.split())
+            except Exception:
+                pass
+        # Auto-tighten if way too long (prevents video slowing/freezing awkwardly)
+        elif script and word_count > int(target_words * 1.28) and target_words >= 35:
+            try:
+                trim_prompt = (
+                    f"පහත සිංහල දර්ශනය දැනට වචන {word_count} ක් දිග වැඩියි. වැදගත් කිසිම සිදුවීමක් අඩු නොකර, "
+                    f"අනවශ්‍ය වචන අයින් කර වචන {target_words} ක් පමණ වෙනකම් තියුණුව හා සුමටව කෙටි කරන්න (ඉංග්‍රීසි අකුරු/ඉලක්කම් එපා).\n\n"
+                    f"Current draft:\n{script}"
+                )
+                trimmed = sinhala_phonetic_cleanup(ai_generate(system_prompt, trim_prompt, max_tokens=2000))
+                if trimmed and int(target_words * 0.75) <= len(trimmed.split()) < word_count:
+                    script = trimmed
             except Exception:
                 pass
 
         if script:
-            if re.search(r"[A-Za-z0-9]", script):
-                script = polish_sinhala_for_tts(script)
-            else:
-                script = sinhala_phonetic_cleanup(script)
+            # Always run clarity & flow proofread pass so every single scene sounds natural and crisp
+            script = polish_sinhala_for_tts(script, target_words=target_words)
         else:
-            script = (
-                "මේ අවස්ථාවේදී පරිසරය තවත් අඳුරු වෙමින් අමුතු දෙයක් සිද්ධ වෙන්න පටන් ගත්තා."
-            )
+            script = "මේ අවස්ථාවේදී පරිසරය තවත් අඳුරු වෙමින් කවුරුත් නොහිතපු අමුතු දෙයක් සිද්ධ වෙන්න පටන් ගත්තා."
 
         print(f" - Frame {part_num}/{total_chapters} [{int(ch['start'])}s-{int(ch['end'])}s]: {len(script.split())} Sinhala words (target ~{target_words}).")
         story_chapters.append(script)
 
         sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", script) if s.strip()]
         prev_tail = " ".join(sents[-2:])[-300:] if sents else script[-220:]
-        time.sleep(0.8)
+        time.sleep(0.6)
 
     return story_chapters
 
 
 def _split_into_tts_paragraphs(text, max_chars=2200):
-    """
-    Keep each time frame in 1 smooth continuous TTS request whenever possible
-    (splitting only at clean sentence boundaries if a frame exceeds max_chars).
-    """
     cleaned = re.sub(r"\s+", " ", (text or "").strip())
     if not cleaned:
         return []
@@ -1450,9 +1525,10 @@ def synthesize_gemini_38_tts(clean_text, raw_out_mp3):
 
 def make_natural_sinhala_tts(text, out_path):
     """
-    Synthesize crystal-clear, smooth Sinhala voiceover with gentle broadcast
-    clarity EQ, soft compression, and trimmed edge silence so there are no
-    awkward robotic gaps or muddy bass.
+    Studio-grade clear Sinhala voice mastering:
+    - Preserves ALL natural internal breathing pauses and soft Sinhala word endings
+      (NO destructive stop_periods=-1 clipping!)
+    - Trims only dead leading/trailing silence gently at -54dB
     """
     clean_text = sinhala_phonetic_cleanup(text)
     if not clean_text:
@@ -1508,28 +1584,27 @@ def make_natural_sinhala_tts(text, out_path):
         silent_audio(out_path, 0.5)
         return
 
+    # Gentle studio mastering: trim ONLY outer dead silence (-54dB) — keeps internal pauses 100% natural!
     if SPOOKY_AUDIO_FX and not used_gemini_tts:
         afilter = (
             "aresample=44100,aformat=channel_layouts=stereo,"
-            "highpass=f=80,lowshelf=g=1.2:f=140,"
-            "equalizer=f=3000:t=q:w=1.4:g=2.2,"
-            "acompressor=threshold=-18dB:ratio=2.4:attack=15:release=160:makeup=1.4,"
-            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB:"
-            "stop_periods=-1:stop_duration=0.55:stop_threshold=-46dB,"
+            "highpass=f=75,lowshelf=g=1.4:f=135,"
+            "equalizer=f=2800:t=q:w=1.3:g=2.0,"
+            "acompressor=threshold=-19dB:ratio=2.2:attack=18:release=180:makeup=1.3,"
+            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-54dB,"
             "areverse,"
-            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB,"
+            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-54dB,"
             "areverse,"
             "alimiter=limit=0.95"
         )
     else:
         afilter = (
             "aresample=44100,aformat=channel_layouts=stereo,"
-            "highpass=f=70,equalizer=f=3000:t=q:w=1.4:g=1.6,"
-            "acompressor=threshold=-18dB:ratio=2.2:attack=15:release=160:makeup=1.2,"
-            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB:"
-            "stop_periods=-1:stop_duration=0.55:stop_threshold=-46dB,"
+            "highpass=f=65,equalizer=f=2800:t=q:w=1.3:g=1.5,"
+            "acompressor=threshold=-19dB:ratio=2.0:attack=18:release=180:makeup=1.2,"
+            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-54dB,"
             "areverse,"
-            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-46dB,"
+            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-54dB,"
             "areverse,"
             "alimiter=limit=0.95"
         )
@@ -1541,8 +1616,8 @@ def make_natural_sinhala_tts(text, out_path):
                 timeout=180,
             )
         except Exception as fe:
-            print(f"TTS filter fallback triggered ({str(fe)[:120]}), retrying with safe audio filter...")
-            safe_filter = "aresample=44100,aformat=channel_layouts=stereo,highpass=f=70,alimiter=limit=0.95"
+            print(f"TTS filter fallback triggered ({str(fe)[:120]}), retrying safe filter...")
+            safe_filter = "aresample=44100,aformat=channel_layouts=stereo,highpass=f=65,alimiter=limit=0.95"
             run(
                 ["ffmpeg", "-y", "-i", raw_tts, "-filter:a", safe_filter, "-c:a", "libmp3lame", "-b:a", "192k", out_path],
                 timeout=180,
@@ -1554,8 +1629,8 @@ def make_natural_sinhala_tts(text, out_path):
 
 def synthesize_chapter_audio(ch_text, out_mp3, wd, prefix):
     """
-    Voice a single time frame as ONE continuous TTS clip whenever possible
-    (joining any overflow chunk with a smooth 60ms crossfade — zero choppy pauses).
+    Voice a single scene continuously, adding a tiny natural 0.12s pause if split
+    into sub-paragraphs so sentences never collide.
     """
     paras = _split_into_tts_paragraphs(ch_text, max_chars=2200)
     files = []
@@ -1572,18 +1647,23 @@ def synthesize_chapter_audio(ch_text, out_mp3, wd, prefix):
         shutil.copy2(files[0], out_mp3)
         return
 
-    cur = files[0]
-    for idx, nxt in enumerate(files[1:], start=1):
-        merged = out_mp3 if idx == len(files) - 1 else os.path.join(wd, f"{prefix}_xf{idx:02d}.mp3")
-        run(
-            [
-                "ffmpeg", "-y", "-i", cur, "-i", nxt,
-                "-filter_complex", "[0:a][1:a]acrossfade=d=0.06:c1=tri:c2=tri[aout]",
-                "-map", "[aout]", "-c:a", "libmp3lame", "-b:a", "192k", merged,
-            ],
-            timeout=240,
-        )
-        cur = merged
+    breath_mp3 = os.path.join(wd, f"{prefix}_breath.mp3")
+    silent_audio(breath_mp3, 0.12)
+    clist = os.path.join(wd, f"{prefix}_list.txt")
+    with open(clist, "w", encoding="utf-8") as cf:
+        for i, fp in enumerate(files):
+            safe_fp = fp.replace("'", "'\\''")
+            cf.write(f"file '{safe_fp}'\n")
+            if i < len(files) - 1:
+                safe_br = breath_mp3.replace("'", "'\\''")
+                cf.write(f"file '{safe_br}'\n")
+    run(
+        [
+            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", clist,
+            "-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "192k", out_mp3,
+        ],
+        timeout=240,
+    )
 
 
 # ==================================================================
@@ -1610,7 +1690,7 @@ def _clean_thumb_caption(text):
 def generate_viral_thumbnail_caption(orig_title, story_context=""):
     """
     Generate an ultra-short, giant-font-ready Sinhala thumbnail hook (2 to 4 words MAX)
-    so it is 100% readable on mobile screens and maximizes CTR.
+    tied directly to the main scary object/twist of THIS story.
     """
     context_snip = (story_context or "").strip()[:1800]
     sys_prompt = (
@@ -1708,7 +1788,6 @@ def generate_youtube_metadata(orig_title, story_context=""):
         yt_desc = _sanitize_youtube_text(parsed.get("description") or fallback_desc, 4800)
         yt_tags = [str(t)[:30] for t in (parsed.get("tags") or fallback_tags)[:12] if str(t).strip()]
 
-        # Guarantee 100% Sinhala start; put SCP code strictly at the very end
         yt_title = raw_title if _has_sinhala(raw_title) else fallback_title.split("|")[0].strip()
         yt_title = re.sub(r"\s*\|\s*SCP[\-\s]*\d+\s*$", "", yt_title, flags=re.IGNORECASE).strip()
         if scp_tag and len(yt_title) + len(scp_tag) + 3 <= 98:
@@ -1727,7 +1806,7 @@ def generate_youtube_metadata(orig_title, story_context=""):
 
 
 # ==================================================================
-# Main Video Editor (16:9 Landscape Dark Horror Look OR 9:16 Vertical)
+# Main Video Editor (Crisp Cinematic Look + Smooth Natural Speed Sync)
 # ==================================================================
 
 def make_watermark_overlay(path, w, h):
@@ -1753,60 +1832,77 @@ def make_watermark_overlay(path, w, h):
 
 def _render_speed_balanced_video_part(video, v_start, v_end, target_dur, out_mp4, wm_path, wd, scene_idx, is_first=False, is_last=False):
     """
-    Render ONE video time-frame [v_start, v_end] as a video-only clip whose exact
-    duration equals target_dur while keeping playback speed strictly inside the
-    natural range [MIN_VIDEO_SPEED, MAX_VIDEO_SPEED] (0.80x - 2.00x).
+    Smooth, cinema-grade video sync inside natural speed limits [0.72x .. 1.38x]:
+    - Within 0.72x..1.38x: single continuous, smoothly speed-adjusted full scene (ZERO jump cuts, ZERO freezes!).
+    - Above 1.38x: caps speed at natural 1.22x and blends 2-3 evenly spaced sub-clips with silky 0.35s cross-dissolves (xfade).
+    - Below 0.72x: slows smoothly to 0.72x and appends a subtle cinematic slow-zoom tail instead of a frozen frame.
     """
     v_dur = max(v_end - v_start, 0.5)
-    t_dur = max(float(target_dur), 0.35)
+    t_dur = max(float(target_dur), 0.4)
 
     if VIDEO_MODE == "vertical":
         w, h = 720, 1280
         grade = (
             f"hflip,split=2[vbg][vfg];"
             f"[vbg]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-            f"boxblur=25:25,eq=brightness=-0.18:contrast=1.1[bg];"
+            f"boxblur=24:24,eq=brightness=-0.16:contrast=1.10[bg];"
             f"[vfg]scale={w}:-2:force_original_aspect_ratio=decrease,"
-            f"eq=brightness=-0.04:contrast=1.08:saturation=0.92[fg];"
+            f"unsharp=5:5:0.45:5:5:0.0,eq=brightness=-0.02:contrast=1.08:saturation=0.95[fg];"
             f"[bg][fg]overlay=(W-w)/2:(H-h)/2"
         )
     else:
         w, h = 1280, 720
         grade = (
             f"hflip,scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-            f"eq=brightness=-0.04:contrast=1.08:saturation=0.90,vignette=PI/4.5"
+            f"unsharp=5:5:0.45:5:5:0.0,eq=brightness=-0.02:contrast=1.07:saturation=0.94,vignette=PI/5"
         )
 
     needed_speed = v_dur / t_dur
-    vfade_in = "fade=t=in:st=0:d=0.4," if is_first else ""
+    vfade_in = "fade=t=in:st=0:d=0.45," if is_first else ""
     vfade_out = f",fade=t=out:st={max(t_dur - 0.7, 0.1):.2f}:d=0.7" if is_last else ""
 
     if needed_speed <= MAX_VIDEO_SPEED:
         eff_speed = max(MIN_VIDEO_SPEED, min(MAX_VIDEO_SPEED, needed_speed))
         rendered_v_dur = v_dur / eff_speed
-        tpad_fx = ""
-        if rendered_v_dur < t_dur - 0.04:
-            extra_pad = max(0.08, t_dur - rendered_v_dur + 0.1)
-            tpad_fx = f",tpad=stop_mode=clone:stop_duration={extra_pad:.2f}"
-
         v_inputs = ["-ss", f"{v_start:.3f}", "-t", f"{v_dur:.3f}", "-i", video]
         wm_idx = 1
+
+        if rendered_v_dur < t_dur - 0.12:
+            # Gentle animated zoom tail (avoids dead frozen frame look!)
+            extra_pad = max(0.15, t_dur - rendered_v_dur + 0.15)
+            pad_fx = (
+                f",tpad=stop_mode=clone:stop_duration={extra_pad:.2f},"
+                f"scale=iw*1.04:ih*1.04,crop={w}:{h}:(iw-{w})/2:(ih-{h})/2"
+            )
+            mode_note = f"{eff_speed:.2f}x smooth + soft pad"
+        else:
+            pad_fx = ""
+            mode_note = f"{eff_speed:.2f}x continuous"
+
         fc = (
             f"[0:v]setpts=(PTS-STARTPTS)/{eff_speed:.6f},fps=30,"
-            f"{vfade_in}{grade}{tpad_fx}{vfade_out}[vbase];"
+            f"{vfade_in}{grade}{pad_fx}{vfade_out}[vbase];"
             f"[vbase][{wm_idx}:v]overlay=0:0,format=yuv420p[vout]"
         )
-        mode_note = f"{eff_speed:.2f}x full-part"
     else:
-        eff_speed = min(1.50, MAX_VIDEO_SPEED)
-        sub_n = max(2, min(3, int(round(t_dur / 12.0)) or 2))
-        out_each = t_dur / sub_n
-        src_each = min(v_dur / sub_n, out_each * eff_speed)
-        win_each = v_dur / sub_n
+        # Video is >1.38x longer than narration: cap at natural 1.22x + silky 0.35s cross-dissolves
+        eff_speed = 1.22
+        sub_n = 3 if t_dur >= 24.0 else 2
+        xf = 0.35 if t_dur >= 6.0 else 0.0
+        out_each = (t_dur + (sub_n - 1) * xf) / sub_n
+        src_each = out_each * eff_speed
 
+        # Safety check: ensure we have enough source footage for all sub-clips
+        if src_each * sub_n > v_dur * 0.98:
+            sub_n = 2
+            xf = 0.25 if t_dur >= 5.0 else 0.0
+            out_each = (t_dur + xf) / sub_n
+            src_each = min(v_dur / sub_n, out_each * eff_speed)
+            out_each = src_each / eff_speed
+
+        win_each = v_dur / sub_n
         v_inputs = []
         prep = []
-        lbls = []
         for k in range(sub_n):
             if k == sub_n - 1:
                 s_pos = max(v_start, v_end - src_each)
@@ -1814,19 +1910,38 @@ def _render_speed_balanced_video_part(video, v_start, v_end, target_dur, out_mp4
                 s_pos = min(v_start + k * win_each, max(v_start, v_end - src_each))
             v_inputs += ["-ss", f"{s_pos:.3f}", "-t", f"{src_each:.3f}", "-i", video]
             prep.append(
-                f"[{k}:v]setpts=(PTS-STARTPTS)/{eff_speed:.6f},fps=30,"
-                f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}[c{k}]"
+                f"[{k}:v]setpts=(PTS-STARTPTS)/{eff_speed:.6f},fps=30,settb=1/30000,"
+                f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},format=yuv420p[c{k}]"
             )
-            lbls.append(f"[c{k}]")
 
         wm_idx = sub_n
-        fc = (
-            ";".join(prep) + ";"
-            + "".join(lbls)
-            + f"concat=n={sub_n}:v=1:a=0,{vfade_in}{grade}{vfade_out}[vbase];"
-            + f"[vbase][{wm_idx}:v]overlay=0:0,format=yuv420p[vout]"
-        )
-        mode_note = f"{eff_speed:.2f}x capped ({sub_n} sub-clips)"
+        if xf > 0.0 and sub_n >= 2:
+            xf_chain = []
+            cur_lbl = "[c0]"
+            cur_dur = out_each
+            for k in range(1, sub_n):
+                off = max(0.1, cur_dur - xf)
+                nxt_out = f"[xf{k}]"
+                xf_chain.append(
+                    f"{cur_lbl}[c{k}]xfade=transition=fade:duration={xf:.2f}:offset={off:.3f}{nxt_out}"
+                )
+                cur_lbl = nxt_out
+                cur_dur = off + out_each
+            join_stage = ";".join(xf_chain)
+            fc = (
+                ";".join(prep) + ";" + join_stage + ";"
+                + f"{cur_lbl}{vfade_in}{grade}{vfade_out}[vbase];"
+                + f"[vbase][{wm_idx}:v]overlay=0:0,format=yuv420p[vout]"
+            )
+            mode_note = f"{eff_speed:.2f}x smooth xfade ({sub_n} clips)"
+        else:
+            lbls = "".join(f"[c{k}]" for k in range(sub_n))
+            fc = (
+                ";".join(prep) + ";"
+                + f"{lbls}concat=n={sub_n}:v=1:a=0,{vfade_in}{grade}{vfade_out}[vbase];"
+                + f"[vbase][{wm_idx}:v]overlay=0:0,format=yuv420p[vout]"
+            )
+            mode_note = f"{eff_speed:.2f}x ({sub_n} clips)"
 
     fc_f = os.path.join(wd, f"scene_v_{scene_idx:02d}.filter")
     with open(fc_f, "w", encoding="utf-8") as f:
@@ -1840,48 +1955,52 @@ def _render_speed_balanced_video_part(video, v_start, v_end, target_dur, out_mp4
             "-filter_complex_script", fc_f,
             "-map", "[vout]", "-an",
             "-t", f"{t_dur:.3f}",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
             "-r", "30",
             out_mp4,
         ],
         timeout=900,
     )
     print(
-        f"   -> Frame {scene_idx + 1} balanced: orig [{v_start:.1f}s-{v_end:.1f}s] ({v_dur:.1f}s) "
-        f"[{mode_note}] -> exact voice window {t_dur:.2f}s (ZERO silence)."
+        f"   -> Scene {scene_idx + 1} synced: [{v_start:.1f}s-{v_end:.1f}s] ({v_dur:.1f}s) "
+        f"[{mode_note}] -> voice window {t_dur:.2f}s."
     )
 
 
-def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
+def _build_continuous_master_audio(audio_clips, out_aac, wd, pause_sec=None):
     """
-    Join all frame voice clips into ONE uninterrupted, smoothly flowing master
-    narration track (with subtle 40ms crossfades between frames and ONE continuous
-    dark ambience bed across the full duration — zero clicks, zero silent gaps).
+    Join all scene voice clips with a clean, natural human breath pause (0.18s)
+    underneath ONE continuous, seamless dark ambience track (zero abrupt collisions,
+    zero dead silence, zero clicks).
     """
     valid = [p for p in audio_clips if os.path.exists(p) and media_duration(p) > 0.1]
     if not valid:
         silent_audio(out_aac, 2.0)
         return 2.0
 
+    p_sec = CHAPTER_PAUSE_SEC if pause_sec is None else float(pause_sec)
+
     if len(valid) == 1:
         master_voice = valid[0]
     else:
-        cur = valid[0]
-        for idx, nxt in enumerate(valid[1:], start=1):
-            merged = os.path.join(wd, f"voice_chain_{idx:02d}.wav")
-            d_cur = media_duration(cur)
-            d_nxt = media_duration(nxt)
-            xf = min(xfade_sec, max(0.01, min(d_cur, d_nxt) * 0.25))
-            run(
-                [
-                    "ffmpeg", "-y", "-i", cur, "-i", nxt,
-                    "-filter_complex", f"[0:a][1:a]acrossfade=d={xf:.3f}:c1=tri:c2=tri[aout]",
-                    "-map", "[aout]", "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", merged,
-                ],
-                timeout=300,
-            )
-            cur = merged
-        master_voice = cur
+        breath_wav = os.path.join(wd, "scene_breath.mp3")
+        silent_audio(breath_wav, max(p_sec, 0.05))
+        vlist = os.path.join(wd, "voice_concat.txt")
+        with open(vlist, "w", encoding="utf-8") as vf:
+            for i, vp in enumerate(valid):
+                safe_vp = vp.replace("'", "'\\''")
+                vf.write(f"file '{safe_vp}'\n")
+                if i < len(valid) - 1 and p_sec > 0.01:
+                    safe_br = breath_wav.replace("'", "'\\''")
+                    vf.write(f"file '{safe_br}'\n")
+        master_voice = os.path.join(wd, "voice_master_joined.wav")
+        run(
+            [
+                "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", vlist,
+                "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", master_voice,
+            ],
+            timeout=300,
+        )
 
     total_voice_dur = media_duration(master_voice)
     fade_out_st = max(total_voice_dur - 0.65, 0.1)
@@ -1891,16 +2010,16 @@ def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
             f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.22[voice];"
             f"sine=frequency=55:sample_rate=44100:duration={total_voice_dur:.3f}[d1];"
             f"sine=frequency=58.2:sample_rate=44100:duration={total_voice_dur:.3f}[d2];"
-            f"[d1][d2]amix=inputs=2:normalize=0,lowpass=f=150,volume=0.018,"
+            f"[d1][d2]amix=inputs=2:normalize=0,lowpass=f=145,volume=0.020,"
             f"aformat=channel_layouts=stereo[drone];"
             f"[voice][drone]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-            f"afade=t=in:st=0:d=0.04,afade=t=out:st={fade_out_st:.3f}:d=0.65,"
+            f"afade=t=in:st=0:d=0.05,afade=t=out:st={fade_out_st:.3f}:d=0.65,"
             f"alimiter=limit=0.95[aout]"
         )
     else:
         afilter = (
             f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.22,"
-            f"afade=t=in:st=0:d=0.04,afade=t=out:st={fade_out_st:.3f}:d=0.65,"
+            f"afade=t=in:st=0:d=0.05,afade=t=out:st={fade_out_st:.3f}:d=0.65,"
             f"alimiter=limit=0.95[aout]"
         )
 
@@ -1923,9 +2042,13 @@ def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
 
 def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     """
-    Zero-Silence Continuous-Voice & Speed-Balanced Full-Video Engine.
+    Smooth Story-Flow & Natural Speed-Synced Full-Video Engine:
+    - Sentence-aligned scene chapters (zero mid-sentence cuts)
+    - Unified Story Bible + continuous flow proofreading
+    - Natural 0.18s storyteller pauses over uninterrupted dark ambience
+    - Cinema-smooth 0.72x-1.38x video sync with cross-dissolves
     """
-    print(f"Editing video ({VIDEO_MODE} mode, <= {MAX_TIME_FRAMES} Frames Zero-Silence Speed Sync)...")
+    print(f"Editing video ({VIDEO_MODE} mode, Smooth Sentence-Aligned Scene Sync)...")
 
     dur = media_duration(video)
     if dur <= 0:
@@ -1942,7 +2065,7 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     chapters = group_segments_into_chapters(
         segments, dur, max_frames=MAX_TIME_FRAMES, target_frame_sec=TARGET_FRAME_SEC
     )
-    print(f"Full video ({dur:.1f}s) split into {len(chapters)} time frames (max {MAX_TIME_FRAMES}). Writing continuous Sinhala story...")
+    print(f"Full video ({dur:.1f}s) split into {len(chapters)} sentence-aligned scenes. Writing Sinhala story...")
     story_chapters = write_continuous_sinhala_story(chapters, title)
 
     if story_chapters:
@@ -1956,9 +2079,8 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
         if (TTS_ENGINE == "gemini" and GEMINI_API_KEYS)
         else f"Edge-TTS ({VOICE})"
     )
-    print(f"Voicing & speed-balancing {len(chapters)} frames via {engine_label}...")
+    print(f"Voicing & smooth-syncing {len(chapters)} scenes via {engine_label}...")
 
-    xfade_sec = 0.04
     voice_clips = []
     voice_durs = []
 
@@ -1970,12 +2092,13 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
         voice_durs.append(a_dur)
 
     master_aac = os.path.join(wd, "master_audio.m4a")
-    master_audio_dur = _build_continuous_master_audio(voice_clips, master_aac, wd, xfade_sec=xfade_sec)
+    master_audio_dur = _build_continuous_master_audio(voice_clips, master_aac, wd, pause_sec=CHAPTER_PAUSE_SEC)
 
     scene_video_mp4s = []
     num_frames = len(chapters)
     for idx, (ch, a_dur) in enumerate(zip(chapters, voice_durs)):
-        v_target = max(0.35, a_dur - (xfade_sec if idx < num_frames - 1 else 0.0))
+        # Include the natural 0.18s breath pause on non-last frames so video & voice remain 100% locked
+        v_target = a_dur + (CHAPTER_PAUSE_SEC if idx < num_frames - 1 else 0.0)
         scene_v_mp4 = os.path.join(wd, f"scene_video_{idx:02d}.mp4")
         _render_speed_balanced_video_part(
             video,
@@ -2025,45 +2148,63 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
         raise Exception("Final video was not created correctly.")
     final_dur = media_duration(out)
     print(
-        f"All {len(scene_video_mp4s)} frames speed-balanced & muxed with continuous voice! "
-        f"Video: {final_dur:.2f}s | Audio: {master_audio_dur:.2f}s (ZERO silence gaps)."
+        f"All {len(scene_video_mp4s)} scenes synced smoothly! "
+        f"Video: {final_dur:.2f}s | Audio: {master_audio_dur:.2f}s."
     )
     return " ".join(story_chapters)[:2400]
 
 
 # ==================================================================
-# High-CTR Mobile-First Thumbnail Generator (Full-Screen + Giant Sinhala Text)
+# ADVANCED Studio-Grade Viral Thumbnail Engine
+# (Exact Hook-to-Visual Match + 2x Supersampled 3D Gradient Glow Text)
 # ==================================================================
 
-def generate_cf_horror_bg(orig_title, out_path):
+def generate_cf_horror_bg(orig_title, thumb_hook, story_context, out_path):
     """
-    Generate a dramatic, high-CTR, full-bleed 1280x720 horror thumbnail visual
-    with ONE clear scary focal subject and dark negative space at the bottom for giant text.
+    Generate a jaw-dropping, Netflix/MrBeast-style cinematic horror thumbnail image
+    STRICTLY MATCHED to the exact Sinhala thumbnail hook & story object/creature,
+    with focal subject in the upper 60% and moody shadow space at the bottom for giant 3D text.
     """
     if not (CF_ACCOUNT_ID and CF_API_TOKEN):
         return False
 
     img_prompt = (
-        f"Dramatic close-up cinematic horror scene inspired by {orig_title}, "
-        "single terrifying mysterious focal subject in sharp focus, glowing eerie eyes or unsettling anomaly, "
-        "high contrast red and cold teal rim lighting, moody dark shadows at the bottom third for composition balance, "
-        "photorealistic movie poster quality, 16:9 widescreen, strictly no text, no letters, no logos, no watermarks"
+        f"Ultra-cinematic dark thriller YouTube thumbnail scene depicting {orig_title}, "
+        "terrifying mysterious focal subject clearly positioned in the upper-center frame, "
+        "intense crimson red key light and eerie cold cyan rim lighting, dramatic supernatural glow, "
+        "shocked human silhouette or creeping shadows in background, shallow depth of field, "
+        "dark misty shadow area at the bottom third, hyper-detailed movie poster realism, "
+        "16:9 widescreen, strictly no text, no letters, no logos, no watermarks"
     )
     try:
-        ai_p = ai_generate(
-            "Write a single vivid English image-generation prompt (under 55 words) for a high-CTR YouTube "
-            "horror/mystery thumbnail inspired by the given story. Focus on ONE dramatic, eye-catching focal subject "
-            "(scary face, eerie object, or shocking reaction) with bright contrast and dark space at the bottom. "
-            "MUST end with: '16:9 widescreen, no text, no letters, no watermarks'. Output ONLY the prompt.",
-            f"Video story: {orig_title}",
-            max_tokens=160,
+        prompt_sys = (
+            "You are a world-class viral YouTube Horror/Mystery thumbnail art director.\n"
+            "Write ONE vivid English image-generation prompt (50-75 words) for FLUX that creates an "
+            "IRRESISTIBLE, high-CTR thumbnail visual.\n"
+            "CRITICAL RULES:\n"
+            "1. The visual MUST literally and unmistakably match the EXACT object, creature, or scary moment "
+            "mentioned in the Sinhala Thumbnail Hook (e.g. if the hook mentions a bottle, show a creepy cursed bottle "
+            "with eerie glowing mist/trapped eyes inside — NEVER a plain cup! If it mentions a fridge, show a terrifying "
+            "cracked-open fridge glowing crimson in a dark room!).\n"
+            "2. Include dramatic cinematic storytelling: intense facial emotion OR ominous glowing anomaly + dual-tone "
+            "lighting (blood-red & cold teal/emerald contrast), high saturation, ultra-sharp focal subject.\n"
+            "3. Frame the main subject in the UPPER 60% of the image, leaving dark moody shadow space in the bottom third.\n"
+            "4. MUST end with: 'hyper-realistic cinematic thriller poster, 16:9 widescreen, no text, no letters, no watermarks'.\n"
+            "Output ONLY the English prompt."
         )
-        if ai_p and len(ai_p) > 20:
+        prompt_usr = (
+            f"Original Title: {orig_title}\n"
+            f"Sinhala Thumbnail Hook (MUST MATCH THIS VISUAL EXACTLY): {thumb_hook}\n"
+            f"Story Context: {(story_context or '')[:700]}"
+        )
+        ai_p = ai_generate(prompt_sys, prompt_usr, max_tokens=200)
+        if ai_p and len(ai_p) > 25:
             img_prompt = ai_p.strip()
+            print(f"Thumbnail Art Prompt: {img_prompt[:140]}...")
     except Exception:
         pass
 
-    print("Generating high-CTR AI horror thumbnail visual via Cloudflare Workers AI...")
+    print("Generating advanced high-CTR horror artwork via Cloudflare Workers AI...")
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{CF_IMAGE_MODEL}"
     headers = {
         "Authorization": f"Bearer {CF_API_TOKEN}",
@@ -2073,8 +2214,8 @@ def generate_cf_horror_bg(orig_title, out_path):
         r = requests.post(
             url,
             headers=headers,
-            json={"prompt": img_prompt[:1800], "steps": 6},
-            timeout=90,
+            json={"prompt": img_prompt[:1800], "steps": 8},
+            timeout=95,
         )
         if r.status_code != 200:
             print(f"Cloudflare AI HTTP {r.status_code}: {r.text[:160]}")
@@ -2101,76 +2242,41 @@ def generate_cf_horror_bg(orig_title, out_path):
             left = (nw - tw) // 2
             top = (nh - th) // 2
             im = im.crop((left, top, left + tw, top + th))
-            im.save(out_path, "JPEG", quality=94)
-            print("Cloudflare AI horror visual generated!")
+            im.save(out_path, "JPEG", quality=95)
+            print("Advanced Cloudflare AI horror visual generated!")
             return True
         finally:
             if os.path.exists(tmp_raw):
                 os.remove(tmp_raw)
     except Exception as e:
-        print(f"Cloudflare AI thumbnail warning ({str(e)[:120]}), falling back to video frame...")
+        print(f"Cloudflare AI thumbnail warning ({str(e)[:120]}), falling back to best video frame...")
         return False
 
 
-def _split_balanced_two_lines(draw, text, si_font, en_font):
-    """Split text into 2 visually balanced lines (no ugly 1-word orphan)."""
-    words = (text or "").split()
-    if len(words) <= 1:
-        return [text.strip()] if text.strip() else []
-
-    best_pair = None
-    best_score = float("inf")
-    for i in range(1, len(words)):
-        l1 = " ".join(words[:i])
-        l2 = " ".join(words[i:])
-        w1 = _measure_mixed_width(draw, l1, si_font, en_font)
-        w2 = _measure_mixed_width(draw, l2, si_font, en_font)
-        score = max(w1, w2) + abs(w1 - w2) * 0.35
-        if score < best_score:
-            best_score = score
-            best_pair = [l1, l2]
-    return best_pair or [text.strip()]
+def _extract_scp_code(orig_title, yt_title):
+    for t in (orig_title or "", yt_title or ""):
+        m = re.search(r"SCP[\s\-]*(\d{2,5})", t, flags=re.IGNORECASE)
+        if m:
+            return "SCP", m.group(1)
+    return "SCP", "FILE"
 
 
-def _fit_balanced_thumb_lines(draw, text, si_path, en_path, max_width, start_size=114, min_size=74):
-    """
-    Auto-fit the ENTIRE Sinhala caption onto 1 or 2 balanced lines without EVER
-    dropping or truncating a single word!
-    """
-    clean = re.sub(r"\s+", " ", (text or "").strip())
-    if not clean:
-        clean = "මේක දැක්කොත් ඉවරයි!"
-
-    for size in range(start_size, min_size - 1, -2):
-        try:
-            si_f = ImageFont.truetype(si_path, size)
-            en_f = ImageFont.truetype(en_path, max(24, size - 2))
-        except Exception:
-            si_f = en_f = ImageFont.load_default()
-            return [clean], si_f, en_f, size
-
-        if _measure_mixed_width(draw, clean, si_f, en_f) <= max_width:
-            return [clean], si_f, en_f, size
-
-        pair = _split_balanced_two_lines(draw, clean, si_f, en_f)
-        if all(_measure_mixed_width(draw, ln, si_f, en_f) <= max_width for ln in pair):
-            return pair, si_f, en_f, size
-
-    try:
-        si_f = ImageFont.truetype(si_path, min_size)
-        en_f = ImageFont.truetype(en_path, max(22, min_size - 2))
-    except Exception:
-        si_f = en_f = ImageFont.load_default()
-    return _split_balanced_two_lines(draw, clean, si_f, en_f), si_f, en_f, min_size
+def _measure_sinhala_width(draw, text, si_font, en_font):
+    total = 0
+    for run_text in re.findall(r"[A-Za-z0-9]+|[^A-Za-z0-9]+", text):
+        fnt = en_font if run_text.isascii() and run_text.isalnum() else si_font
+        rbox = draw.textbbox((0, 0), run_text, font=fnt)
+        total += (rbox[2] - rbox[0])
+    return total
 
 
-def _draw_mixed_line(draw, x_start, y, text, si_font, en_font, fill, stroke_w=0, stroke_fill=(0, 0, 0, 255)):
-    """Draw a line containing both Sinhala and ASCII/English runs with zero tofu boxes."""
+def _draw_sinhala_runs(draw, x_start, y, text, si_font, en_font, fill, stroke_w=0, stroke_fill=(0, 0, 0, 255)):
+    """Keep Sinhala words + spaces in ONE shaped run for flawless kerning and ligatures."""
     x_cur = x_start
-    for run_text in re.findall(r"[\x00-\x7F]+|[^\x00-\x7F]+", text):
-        is_ascii = all(ord(c) < 128 for c in run_text)
-        fnt = en_font if is_ascii else si_font
-        y_off = 4 if is_ascii else 0
+    for run_text in re.findall(r"[A-Za-z0-9]+|[^A-Za-z0-9]+", text):
+        is_alnum = run_text.isascii() and run_text.isalnum()
+        fnt = en_font if is_alnum else si_font
+        y_off = 4 if is_alnum else 0
         draw.text(
             (x_cur, y + y_off),
             run_text,
@@ -2184,52 +2290,226 @@ def _draw_mixed_line(draw, x_start, y, text, si_font, en_font, fill, stroke_w=0,
     return x_cur - x_start
 
 
-def _measure_mixed_width(draw, text, si_font, en_font):
-    total = 0
-    for run_text in re.findall(r"[\x00-\x7F]+|[^\x00-\x7F]+", text):
-        is_ascii = all(ord(c) < 128 for c in run_text)
-        fnt = en_font if is_ascii else si_font
-        rbox = draw.textbbox((0, 0), run_text, font=fnt)
-        total += (rbox[2] - rbox[0])
-    return total
+def _split_balanced_two_lines(draw, text, si_font, en_font):
+    words = (text or "").split()
+    if len(words) <= 1:
+        return [text.strip()] if text.strip() else []
+
+    best_pair = None
+    best_score = float("inf")
+    for i in range(1, len(words)):
+        l1 = " ".join(words[:i])
+        l2 = " ".join(words[i:])
+        w1 = _measure_sinhala_width(draw, l1, si_font, en_font)
+        w2 = _measure_sinhala_width(draw, l2, si_font, en_font)
+        score = max(w1, w2) + abs(w1 - w2) * 0.35
+        if score < best_score:
+            best_score = score
+            best_pair = [l1, l2]
+    return best_pair or [text.strip()]
 
 
-def _extract_scp_code(orig_title, yt_title):
-    for t in (orig_title or "", yt_title or ""):
-        m = re.search(r"SCP[\s\-]*(\d{2,5})", t, flags=re.IGNORECASE)
-        if m:
-            return "SCP", m.group(1)
-    return "SCP", "FILE"
+def _fit_balanced_thumb_lines(draw, text, si_path, en_path, max_width, start_size=220, min_size=140):
+    """Auto-fit caption at 2x supersampled resolution onto 1 or 2 crisp balanced lines."""
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    if not clean:
+        clean = "මේක දැක්කොත් ඉවරයි!"
+
+    for size in range(start_size, min_size - 1, -4):
+        try:
+            si_f = ImageFont.truetype(si_path, size)
+            en_f = ImageFont.truetype(en_path, max(48, size - 4))
+        except Exception:
+            si_f = en_f = ImageFont.load_default()
+            return [clean], si_f, en_f, size
+
+        if len(clean.split()) <= 2 and _measure_sinhala_width(draw, clean, si_f, en_f) <= max_width:
+            return [clean], si_f, en_f, size
+
+        pair = _split_balanced_two_lines(draw, clean, si_f, en_f)
+        if all(_measure_sinhala_width(draw, ln, si_f, en_f) <= max_width for ln in pair):
+            return pair, si_f, en_f, size
+
+    try:
+        si_f = ImageFont.truetype(si_path, min_size)
+        en_f = ImageFont.truetype(en_path, max(44, min_size - 4))
+    except Exception:
+        si_f = en_f = ImageFont.load_default()
+    return _split_balanced_two_lines(draw, clean, si_f, en_f), si_f, en_f, min_size
+
+
+def _make_vertical_gradient(w, h, top_rgb, bottom_rgb):
+    """Create a smooth vertical RGBA linear gradient strip."""
+    grad = Image.new("RGBA", (w, h), (0, 0, 0, 255))
+    gd = ImageDraw.Draw(grad)
+    denom = max(1, h - 1)
+    for y in range(h):
+        t = y / denom
+        r = int(top_rgb[0] + (bottom_rgb[0] - top_rgb[0]) * t)
+        g = int(top_rgb[1] + (bottom_rgb[1] - top_rgb[1]) * t)
+        b = int(top_rgb[2] + (bottom_rgb[2] - top_rgb[2]) * t)
+        gd.line([(0, y), (w, y)], fill=(r, g, b, 255))
+    return grad
+
+
+def _render_pro_3d_gradient_line(canvas_2x, x, y, text, si_font, en_font, top_rgb, bot_rgb, glow_rgb):
+    """
+    Photoshop-grade 2x supersampled 3D Sinhala text rendering:
+    1. Ambient fiery/crimson outer aura glow
+    2. Multi-step 3D extruded dark drop shadow
+    3. Crisp heavy black stroke outline
+    4. Smooth vertical metallic/fire gradient fill
+    """
+    W, H = canvas_2x.size
+
+    # 1. Outer ambient glow layer
+    glow_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow_layer)
+    _draw_sinhala_runs(
+        gd, x, y + 6, text, si_font, en_font,
+        fill=(glow_rgb[0], glow_rgb[1], glow_rgb[2], 145),
+        stroke_w=26,
+        stroke_fill=(glow_rgb[0], glow_rgb[1], glow_rgb[2], 145),
+    )
+    glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=34))
+    canvas_2x.alpha_composite(glow_layer)
+
+    # 2. Deep 3D extruded shadow layer
+    shadow_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow_layer)
+    for step in (18, 12, 6):
+        _draw_sinhala_runs(
+            sd, x + step // 2, y + step, text, si_font, en_font,
+            fill=(0, 0, 0, 225),
+            stroke_w=20,
+            stroke_fill=(0, 0, 0, 225),
+        )
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=10))
+    canvas_2x.alpha_composite(shadow_layer)
+
+    # 3. Razor-sharp black border stroke
+    stroke_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    std = ImageDraw.Draw(stroke_layer)
+    _draw_sinhala_runs(
+        std, x, y, text, si_font, en_font,
+        fill=(0, 0, 0, 255),
+        stroke_w=18,
+        stroke_fill=(0, 0, 0, 255),
+    )
+    canvas_2x.alpha_composite(stroke_layer)
+
+    # 4. Smooth vertical gradient fill clipped strictly to the letterforms
+    mask = Image.new("L", (W, H), 0)
+    md = ImageDraw.Draw(mask)
+    _draw_sinhala_runs(md, x, y, text, si_font, en_font, fill=255, stroke_w=0)
+
+    bbox = mask.getbbox()
+    if bbox:
+        bx0, by0, bx1, by1 = bbox
+        grad_patch = _make_vertical_gradient(max(1, bx1 - bx0), max(1, by1 - by0), top_rgb, bot_rgb)
+        grad_full = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        grad_full.paste(grad_patch, (bx0, by0))
+        grad_full.putalpha(mask)
+        canvas_2x.alpha_composite(grad_full)
+
+
+def _apply_cinematic_thumbnail_grade(canvas_rgba):
+    """Add studio thriller polish: crisp contrast, vibrant color pop, dark edge vignette & subtle crimson rim."""
+    w, h = canvas_rgba.size
+    rgb = canvas_rgba.convert("RGB")
+    rgb = ImageEnhance.Contrast(rgb).enhance(1.16)
+    rgb = ImageEnhance.Color(rgb).enhance(1.14)
+    rgb = ImageEnhance.Sharpness(rgb).enhance(1.22)
+    out = rgb.convert("RGBA")
+
+    # Smooth dark radial vignette around edges so center subject pops
+    vig = Image.new("L", (w, h), 0)
+    vd = ImageDraw.Draw(vig)
+    vd.ellipse([-int(w * 0.12), -int(h * 0.22), int(w * 1.12), int(h * 1.05)], fill=255)
+    vig = vig.filter(ImageFilter.GaussianBlur(radius=140))
+    # Invert mask so edges get darkened
+    edge_mask = Image.eval(vig, lambda p: int(max(0, 255 - p) * 0.68))
+    dark_overlay = Image.new("RGBA", (w, h), (6, 4, 10, 255))
+    dark_overlay.putalpha(edge_mask)
+    out = Image.alpha_composite(out, dark_overlay)
+
+    # Subtle cinematic dark gradient rising from bottom + faint crimson underglow behind text
+    grad = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(grad)
+    grad_start_y = int(h * 0.44)
+    for y in range(grad_start_y, h):
+        ratio = (y - grad_start_y) / float(h - grad_start_y)
+        alpha = int(242 * (ratio ** 1.45))
+        # Deep shadow with subtle blood-crimson tint near the lower center
+        r_col = int(22 * (ratio ** 2))
+        gd.line([(0, y), (w, y)], fill=(r_col, 4, 8, alpha))
+    out = Image.alpha_composite(out, grad)
+
+    # Sleek ultra-thin glowing crimson border vignette along the bottom edge (high-CTR thriller touch)
+    rim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    rd = ImageDraw.Draw(rim)
+    rd.ellipse([int(w * 0.18), int(h * 0.78), int(w * 0.82), int(h * 1.15)], fill=(215, 18, 28, 70))
+    rim = rim.filter(ImageFilter.GaussianBlur(radius=75))
+    out = Image.alpha_composite(out, rim)
+    return out
 
 
 def make_thumb(video, thumb_path, title="මේක දැක්කොත් ඉවරයි!", orig_title=None, thumb_hook=None, story_context=""):
     """
-    High-CTR Mobile-First 1280x720 YouTube Thumbnail:
-    - 100% Full-bleed dramatic visual (NO repetitive red circle, NO top black bar, NO tiny text!)
-    - Smooth bottom dark gradient for instant text pop
-    - ONLY 2 to 4 GIANT bold Sinhala words (74px-114px) with heavy black outline + drop shadow
+    Advanced Studio-Grade 1280x720 High-CTR Thumbnail:
+    - Visual strictly matched to the exact Sinhala hook (NO glass-vs-bottle mismatch!)
+    - Cinematic contrast, radial vignette & subtle crimson thriller underglow
+    - 2x Supersampled 3D vertical-gradient Sinhala typography (White->Silver + Gold->Fiery Orange)
+    - Sleek glowing crimson accent bar framing the headline
     """
     w, h = 1280, 720
     raw_bg = thumb_path + "_raw_bg.jpg"
 
-    art_seed = f"{orig_title or title} - {story_context[:260]}" if story_context else (orig_title or title)
-    got_cf_bg = generate_cf_horror_bg(art_seed, raw_bg)
+    # Clean 2-4 word GIANT Sinhala hook FIRST so the AI artwork matches it 100%!
+    clean_si = _clean_thumb_caption(re.sub(r"#\S+", "", (thumb_hook or title or "")).split("|")[0])
+    clean_si = re.sub(r"[A-Za-z0-9]+", "", clean_si).strip()
+    clean_si = re.sub(r"\s+", " ", clean_si)
+    if not clean_si:
+        clean_si = "මේක දැක්කොත් ඉවරයි!"
+    if len(clean_si.split()) > 4:
+        clean_si = " ".join(clean_si.split()[:4])
+
+    got_cf_bg = generate_cf_horror_bg(orig_title or title, clean_si, story_context, raw_bg)
 
     if not got_cf_bg:
         dur = media_duration(video)
-        t1 = min(max(dur * 0.30, 2.0), max(dur - 2.0, 0.5))
-        run(
-            [
-                "ffmpeg", "-y", "-ss", f"{t1:.2f}", "-i", video,
-                "-frames:v", "1", "-update", "1",
-                "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},eq=contrast=1.22:saturation=1.20:brightness=-0.02",
-                "-q:v", "2", raw_bg,
-            ],
-            timeout=120,
-        )
+        # Sample 3 timestamps and keep the sharpest/most visually rich frame
+        best_frame = None
+        best_size = -1
+        for frac in (0.28, 0.50, 0.72):
+            cand_f = f"{thumb_path}_cand_{int(frac * 100)}.jpg"
+            ts = min(max(dur * frac, 1.5), max(dur - 1.5, 0.5))
+            try:
+                run(
+                    [
+                        "ffmpeg", "-y", "-ss", f"{ts:.2f}", "-i", video,
+                        "-frames:v", "1", "-update", "1",
+                        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",
+                        "-q:v", "2", cand_f,
+                    ],
+                    timeout=90,
+                )
+                sz = os.path.getsize(cand_f) if os.path.exists(cand_f) else 0
+                if sz > best_size:
+                    if best_frame and os.path.exists(best_frame):
+                        os.remove(best_frame)
+                    best_size = sz
+                    best_frame = cand_f
+                elif os.path.exists(cand_f):
+                    os.remove(cand_f)
+            except Exception:
+                if os.path.exists(cand_f):
+                    os.remove(cand_f)
+        if best_frame and os.path.exists(best_frame):
+            shutil.move(best_frame, raw_bg)
 
     try:
-        # 1. Full-bleed 1280x720 dramatic visual
+        # 1. Full-bleed 1280x720 visual + cinematic thriller color grading
         canvas = Image.open(raw_bg).convert("RGBA")
         if canvas.size != (w, h):
             scale = max(w / canvas.width, h / canvas.height)
@@ -2238,17 +2518,12 @@ def make_thumb(video, thumb_path, title="මේක දැක්කොත් ඉ�
             left, top = (nw - w) // 2, (nh - h) // 2
             canvas = canvas.crop((left, top, left + w, top + h))
 
-        # 2. Strong bottom-up dark gradient so giant Sinhala words pop on mobile
-        grad = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        gd = ImageDraw.Draw(grad)
-        grad_start_y = int(h * 0.42)
-        for y in range(grad_start_y, h):
-            ratio = (y - grad_start_y) / float(h - grad_start_y)
-            alpha = int(235 * (ratio ** 1.35))
-            gd.line([(0, y), (w, y)], fill=(5, 5, 8, alpha))
-        canvas = Image.alpha_composite(canvas, grad)
+        canvas = _apply_cinematic_thumbnail_grade(canvas)
 
-        d = ImageDraw.Draw(canvas)
+        # 2. Render typography at 2x resolution (2560x1440) for razor-sharp anti-aliased 3D edges
+        W2, H2 = w * 2, h * 2
+        text_layer_2x = Image.new("RGBA", (W2, H2), (0, 0, 0, 0))
+        d2 = ImageDraw.Draw(text_layer_2x)
 
         sinhala_fonts = [
             "/usr/share/fonts/truetype/noto/NotoSansSinhala-Bold.ttf",
@@ -2263,40 +2538,49 @@ def make_thumb(video, thumb_path, title="මේක දැක්කොත් ඉ�
         si_path = next((p for p in sinhala_fonts if os.path.exists(p)), FONT_PATH)
         en_path = next((p for p in en_candidates if os.path.exists(p)), FONT_PATH)
 
-        # 3. Clean 2-4 word GIANT Sinhala hook ONLY (zero clutter!)
-        clean_si = _clean_thumb_caption(re.sub(r"#\S+", "", (thumb_hook or title or "")).split("|")[0])
-        clean_si = re.sub(r"[A-Za-z0-9]+", "", clean_si).strip()
-        clean_si = re.sub(r"\s+", " ", clean_si)
-        if not clean_si:
-            clean_si = "මේක දැක්කොත් ඉවරයි!"
-        if len(clean_si.split()) > 4:
-            clean_si = " ".join(clean_si.split()[:4])
-
         lines, si_head_font, en_head_font, used_sz = _fit_balanced_thumb_lines(
-            d, clean_si, si_path, en_path, max_width=w - 110, start_size=114, min_size=74
+            d2, clean_si, si_path, en_path, max_width=W2 - 220, start_size=224, min_size=144
         )
-        line_gap = int(used_sz * 1.22)
+        line_gap = int(used_sz * 1.18)
         block_h = line_gap * len(lines)
-        # Position cleanly in lower third (above YouTube duration badge area)
-        y_head = h - block_h - 46
+        # Position cleanly in lower third (well above YouTube timestamp badge)
+        y_head = H2 - block_h - 108
+
+        # Sleek glowing crimson-gold accent bar right beneath the headline
+        accent_w = min(W2 - 520, max(540, int(max(_measure_sinhala_width(d2, ln, si_head_font, en_head_font) for ln in lines) * 0.62)))
+        ax0 = (W2 - accent_w) // 2
+        ay0 = H2 - 74
+        bar_glow = Image.new("RGBA", (W2, H2), (0, 0, 0, 0))
+        bgd = ImageDraw.Draw(bar_glow)
+        bgd.rounded_rectangle([ax0, ay0, ax0 + accent_w, ay0 + 14], radius=7, fill=(255, 45, 35, 220))
+        bar_glow_soft = bar_glow.filter(ImageFilter.GaussianBlur(radius=18))
+        text_layer_2x.alpha_composite(bar_glow_soft)
+        text_layer_2x.alpha_composite(bar_glow)
 
         for idx_ln, ln in enumerate(lines):
-            lw = _measure_mixed_width(d, ln, si_head_font, en_head_font)
-            lx = max(40, (w - lw) // 2)
-            # Line 1 pure white, Line 2 electric yellow (or electric yellow if single line)
-            text_fill = (255, 255, 255, 255) if (idx_ln == 0 and len(lines) > 1) else (255, 224, 0, 255)
-            # Heavy drop shadow
-            _draw_mixed_line(
-                d, lx + 6, y_head + 6, ln, si_head_font, en_head_font,
-                fill=(0, 0, 0, 235), stroke_w=9, stroke_fill=(0, 0, 0, 235),
-            )
-            # Main giant bold text with thick black stroke
-            _draw_mixed_line(
-                d, lx, y_head, ln, si_head_font, en_head_font,
-                fill=text_fill, stroke_w=9, stroke_fill=(0, 0, 0, 255),
-            )
+            lw = _measure_sinhala_width(d2, ln, si_head_font, en_head_font)
+            lx = max(80, (W2 - lw) // 2)
+            if idx_ln == 0 and len(lines) > 1:
+                # Line 1: Crisp Pure White -> Cool Metallic Silver with subtle crimson glow
+                _render_pro_3d_gradient_line(
+                    text_layer_2x, lx, y_head, ln, si_head_font, en_head_font,
+                    top_rgb=(255, 255, 255),
+                    bot_rgb=(215, 224, 236),
+                    glow_rgb=(220, 20, 30),
+                )
+            else:
+                # Shock/Climax Line: Electric Gold-Yellow -> Fiery Orange with intense red-orange glow
+                _render_pro_3d_gradient_line(
+                    text_layer_2x, lx, y_head, ln, si_head_font, en_head_font,
+                    top_rgb=(255, 245, 70),
+                    bot_rgb=(255, 148, 0),
+                    glow_rgb=(255, 38, 18),
+                )
             y_head += line_gap
 
+        # 3. Downscale 2x typography smoothly onto 1280x720 thumbnail
+        text_layer_1x = text_layer_2x.resize((w, h), Image.LANCZOS)
+        canvas = Image.alpha_composite(canvas, text_layer_1x)
         canvas.convert("RGB").save(thumb_path, "JPEG", quality=95)
     finally:
         if os.path.exists(raw_bg):
@@ -2465,8 +2749,11 @@ def process(vid, skip_upload=False):
 
         if skip_upload:
             local_out = f"output_{vid}.mp4"
+            local_thumb = f"thumb_{vid}.jpg"
             shutil.copy2(out, local_out)
-            print(f"Upload skipped (--no-upload). Saved locally to {local_out}")
+            if os.path.exists(thumb):
+                shutil.copy2(thumb, local_thumb)
+            print(f"Upload skipped (--no-upload). Saved locally to {local_out} & {local_thumb}")
             return
 
         sent_tg = False
@@ -2498,9 +2785,10 @@ def run_self_test(output_video_path="test_output.mp4"):
             timeout=120,
         )
         final_edit("SELFTEST001", src, output_video_path, wd, title="SCP-096 Gemini TTS Test")
+        make_thumb(output_video_path, "test_thumb.jpg", title="මේ බෝතලේ බොන්න එපා!", orig_title="SCP-096 Test", thumb_hook="මේ බෝතලේ බොන්න එපා!")
         dur = media_duration(output_video_path)
         size_kb = os.path.getsize(output_video_path) / 1024.0
-        print(f"Self-test passed! Output: {output_video_path} ({dur:.2f}s, {size_kb:.1f} KB)")
+        print(f"Self-test passed! Output: {output_video_path} ({dur:.2f}s, {size_kb:.1f} KB) + test_thumb.jpg")
 
 
 def main():
