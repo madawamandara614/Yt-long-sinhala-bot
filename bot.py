@@ -171,10 +171,8 @@ ADD_DARK_AMBIENCE = os.getenv("ADD_DARK_AMBIENCE", "true").lower() == "true"
 
 WORDS_PER_SECOND = float(os.getenv("WORDS_PER_SECOND", "2.25"))
 
-INTRO_TEXT = os.getenv(
-    "INTRO_TEXT",
-    "අද අපි කතා කරන්න යන්නේ, හිතාගන්නවත් බැරි, හරිම අභිරහස් සහ භයානක සිදුවීමක් ගැන. කතාව අවසානය වෙනකම්ම අහගෙන ඉන්න.",
-)
+# Empty by default so Frame 1 opens immediately with a viral 15s cold-open hook (maximizes AVD/retention)
+INTRO_TEXT = os.getenv("INTRO_TEXT", "").strip()
 OUTRO_TEXT = os.getenv(
     "OUTRO_TEXT",
     "ඉතින් මේ අභිරහස් කතාව ගැන ඔයාලට මොකද හිතෙන්නේ? තවත් මේ වගේ භයානක කතා අහන්න අපිව සබ්ස්ක්‍රයිබ් කරලා එකතු වෙන්න.",
@@ -1126,20 +1124,19 @@ def sinhala_phonetic_cleanup(text):
 
 
 # ==================================================================
-# Continuous Natural Sinhala Storytelling + Proofreading Engine
+# Continuous Natural Sinhala Storytelling + Viral Cold-Open Hook
 # ==================================================================
 
 def group_segments_into_chapters(segments, total_video_sec, max_frames=None, target_frame_sec=None):
     """
-    Split the FULL video [0, total_video_sec] into N <= 10 contiguous, non-overlapping
-    time frames so BOTH the Sinhala voice narration AND the full video are cut into
-    the exact same number of parts (<= 10), with zero skipped footage.
+    Split the FULL video [0, total_video_sec] into N <= MAX_TIME_FRAMES contiguous,
+    non-overlapping time frames so BOTH the Sinhala voice narration AND the full video
+    are cut into the exact same number of parts, with zero skipped footage.
     """
     total_dur = max(float(total_video_sec), 1.0)
     max_f = max(1, min(15, int(max_frames if max_frames is not None else MAX_TIME_FRAMES)))
     t_sec = max(30.0, float(target_frame_sec if target_frame_sec is not None else TARGET_FRAME_SEC))
 
-    # Choose 1..max_f frames (always <= 10) proportional to video length
     num_frames = max(1, min(max_f, int(math.ceil(total_dur / t_sec))))
     span = total_dur / num_frames
 
@@ -1204,28 +1201,40 @@ def polish_sinhala_for_tts(raw_script):
 
 def write_continuous_sinhala_story(chapters, title):
     """
-    Write seamless spoken Sinhala narration for each chronological time frame (<= 10 parts).
-    Each part strictly narrates ONLY the events in its own video timeframe [start, end],
-    continuing naturally from the previous part's last sentence so story flow and
-    speed-adjusted video stay 100% locked together.
+    Write seamless spoken Sinhala narration for each chronological time frame.
+    Frame 1 opens with a high-retention 10-15s viral cold-open hook (NO generic intro!).
     """
     system_prompt = (
-        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය යූටියුබ් භයානක හා අභිරහස් කතා (Horror / SCP Mystery) "
+        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය යූටියුබ් භයානක හා අභිරහස් කතා (Horror / Mystery) "
         "කියන දක්ෂ සිංහල කථිකයෙකි.\n\n"
         "ඉතා වැදගත් නීති:\n"
         "1. 100% නිවැරදි, පැහැදිලි, ස්වභාවික ශ්‍රී ලාංකික කථන සිංහල (Spoken Sinhala) භාවිතා කරන්න. "
         "'වුණා', 'කළා', 'තිබුණා', 'හැබැයි ඊට පස්සේ...', 'ඇත්තටම එතන වුණේ...' ලෙස මිනිසෙක් කතාවක් කියන රටාවෙන් ලියන්න.\n"
-        "2. මෙම කොටසේ ලබා දී ඇති ඉංග්‍රීසි පිටපතේ සිදුවීම් පමණක් අනුපිළිවෙළට විස්තර කරන්න — ඉදිරි සිදුවීම් හෝ වෙනත් කතා අනුමාන කර එකතු කරන්න එපා (වීඩියෝවේ පෙනෙන දර්ශන සමඟ හරියටම ගැළපීමට මෙය අත්‍යවශ්‍යයි).\n"
-        "3. ඉංග්‍රීසි අකුරු (A-Z) සහ ඉලක්කම් (0-9) කිසිසේත්ම භාවිතා කරන්න එපා! "
+        "2. කිසිම වෙලාවක 'ආයුබෝවන්', 'අද අපි කතා කරන්න යන්නේ', 'මේ වීඩියෝව බලන්න', 'සබ්ස්ක්‍රයිබ් කරන්න' වැනි "
+        "සාමාන්‍ය YouTube intro වාක්‍ය මුලට දාන්න එපා! පළවෙනි තත්පරයෙන්ම කෙලින්ම කතාවේ භයානකම තැනින් පටන් ගන්න.\n"
+        "3. මෙම කොටසේ ලබා දී ඇති ඉංග්‍රීසි පිටපතේ සිදුවීම් පමණක් අනුපිළිවෙළට විස්තර කරන්න — ඉදිරි සිදුවීම් හෝ වෙනත් කතා අනුමාන කර එකතු කරන්න එපා.\n"
+        "4. ඉංග්‍රීසි අකුරු (A-Z) සහ ඉලක්කම් (0-9) කිසිසේත්ම භාවිතා කරන්න එපා! "
         "සෑම ඉංග්‍රීසි නමක්ම, SCP අංකයක්ම, සහ ඉලක්කමක්ම සිංහල උච්චාරණයෙන්ම ලියන්න.\n"
-        "4. ඉල්ලා ඇති වචන ගණනට (target words) ඉතා ආසන්නව ලියන්න — ඕනෑවට වඩා කෙටි හෝ දිග කරන්න එපා.\n"
-        "5. Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් ඉවත් කරන්න.\n"
-        "6. ඉමෝජි, තරු ලකුණු (*), මාතෘකා, හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා."
+        "5. ඉල්ලා ඇති වචන ගණනට (target words) ඉතා ආසන්නව ලියන්න — වේගවත්ව හා කුතුහලයෙන් කතාව ගෙනියන්න.\n"
+        "6. Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් ඉවත් කරන්න.\n"
+        "7. ඉමෝජි, තරු ලකුණු (*), මාතෘකා, හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා."
     )
 
     total_chapters = len(chapters)
     prev_tail = ""
     story_chapters = []
+
+    # Story overview snippet so Frame 1 can craft a killer 15s cold-open hook
+    mid_idx = total_chapters // 2
+    story_gist = " ".join(
+        filter(
+            None,
+            [
+                (chapters[0]["text"][:400] if chapters else ""),
+                (chapters[mid_idx]["text"][:400] if total_chapters > 2 else ""),
+            ],
+        )
+    ).strip()
 
     for idx, ch in enumerate(chapters):
         target_words = max(25, int(ch["duration"] * WORDS_PER_SECOND))
@@ -1233,7 +1242,13 @@ def write_continuous_sinhala_story(chapters, title):
         part_num = idx + 1
 
         if part_num == 1:
-            flow_note = "මෙය කතාවේ ආරම්භක දර්ශනයයි. ප්‍රේක්ෂකයා ඇද බැඳ ගන්නා ලෙස කතාව කෙලින්ම පටන් ගන්න."
+            flow_note = (
+                "මෙය වීඩියෝවේ මුල්ම තත්පර 15 (VIRAL HOOK) ඇතුළත් ආරම්භක දර්ශනයයි!\n"
+                "පළවෙනි වාක්‍ය දෙකෙන්ම ප්‍රේක්ෂකයාගේ ඇඟ හිරිවැටෙන, කුතුහලය උපරිමයෙන් අවුස්සන "
+                "ප්‍රශ්නයකින් හෝ භයානක සිදුවීමකින් කෙලින්ම පටන් ගන්න (උදා: 'ඔයාගේ ගෙදර ෆ්‍රිජ් එක ඇතුළෙන් අමුතු සද්දයක් ඇහුණොත් ඔයා ඒක අරිනවද?'). "
+                "ඉන්පසු කෙලින්ම මේ දර්ශනයේ කතාවට බහින්න.\n"
+                f"Story Clues for Hook: {story_gist[:600]}"
+            )
         elif part_num == total_chapters:
             flow_note = (
                 f"පෙර දර්ශනය අවසන් වූයේ මෙසේය: \"{prev_tail}\"\n"
@@ -1493,9 +1508,6 @@ def make_natural_sinhala_tts(text, out_path):
         silent_audio(out_path, 0.5)
         return
 
-    # Broadcast-clear continuous speech mastering:
-    # - Removes dead leading/trailing silence AND trims any overly long internal pause (>0.38s)
-    #   while keeping natural 0.25s breath gaps so the voice flows continuously without silence areas.
     if SPOOKY_AUDIO_FX and not used_gemini_tts:
         afilter = (
             "aresample=44100,aformat=channel_layouts=stereo,"
@@ -1560,7 +1572,6 @@ def synthesize_chapter_audio(ch_text, out_mp3, wd, prefix):
         shutil.copy2(files[0], out_mp3)
         return
 
-    # Smooth crossfade join between sub-chunks inside the same frame
     cur = files[0]
     for idx, nxt in enumerate(files[1:], start=1):
         merged = out_mp3 if idx == len(files) - 1 else os.path.join(wd, f"{prefix}_xf{idx:02d}.mp3")
@@ -1575,6 +1586,10 @@ def synthesize_chapter_audio(ch_text, out_mp3, wd, prefix):
         cur = merged
 
 
+# ==================================================================
+# High-CTR Pure Sinhala Metadata & Short Mobile Thumbnail Hook
+# ==================================================================
+
 def _sanitize_youtube_text(text, max_len):
     cleaned = (text or "").replace("<", "").replace(">", "").strip()
     return cleaned[:max_len].strip()
@@ -1588,96 +1603,97 @@ def _clean_thumb_caption(text):
     t = re.sub(r'["`*#_~<>|\[\]()]', "", text or "")
     t = re.sub(r"^(?:caption|hook|title|thumbnail)\s*[:\-]\s*", "", t, flags=re.IGNORECASE)
     t = re.sub(r"\s+", " ", t).strip()
-    # Strip leading emojis/symbols but keep Sinhala, punctuation (! ?), and letters
     t = re.sub(r"^[^\u0D80-\u0DFFA-Za-z0-9]+", "", t).strip()
     return t
 
 
 def generate_viral_thumbnail_caption(orig_title, story_context=""):
     """
-    Ask Gemini specifically for an irresistible, high-CTR Sinhala YouTube thumbnail
-    caption tailored directly to THIS video's plot/twist (4 to 7 punchy Sinhala words,
-    zero generic boilerplate, zero truncation).
+    Generate an ultra-short, giant-font-ready Sinhala thumbnail hook (2 to 4 words MAX)
+    so it is 100% readable on mobile screens and maximizes CTR.
     """
     context_snip = (story_context or "").strip()[:1800]
     sys_prompt = (
-        "ඔබ ශ්‍රී ලංකාවේ වැඩිම Views ගන්නා Horror / Mystery / SCP YouTube නාලිකාවක "
-        "(SN Studio / Dark Files LK වැනි) ප්‍රවීණ Thumbnail Copywriter කෙනෙකි.\n"
-        "ලබා දී ඇති වීඩියෝවේ මාතෘකාව සහ කතාවේ සාරාංශය කියවා, ප්‍රේක්ෂකයා දැක්ක ගමන් "
-        "CLICK කරන්න හිතෙන, කුතුහලය උපරිමයෙන් අවුස්සන සිංහල Thumbnail Caption එකක් පමණක් ලියන්න.\n\n"
+        "ඔබ ශ්‍රී ලංකාවේ වැඩිම CTR ගන්නා Horror / Mystery YouTube Thumbnail Copywriter කෙනෙකි.\n"
+        "වීඩියෝවේ කතාව කියවා, Mobile phone එකෙන් දැක්ක ගමන් CLICK කරන්න හිතෙන, "
+        "ඉතාම කෙටි, තියුණු සිංහල වචන 2 සිට 4 ක් පමණක් ලියන්න.\n\n"
         "අනිවාර්ය නීති:\n"
-        "1. වීඩියෝවේ ඇත්තම සිදුවීමට, සත්වයාට, හෝ භයානක ගිවිසුමට/අභිරහසට කෙලින්ම අදාළ විය යුතුයි.\n"
-        "2. 'මේ භයානක අභිරහස ඇහුවොත් ඇඟ හිරිවැටෙනවා' වගේ සාමාන්‍ය පොදු වාක්‍ය කිසිසේත්ම එපා!\n"
-        "3. වචන 4 සිට 7 දක්වා කෙටි, තියුණු, ස්වභාවික කථන සිංහල වාක්‍යයක් පමණක් ලියන්න (උපරිම අකුරු 48).\n"
-        "4. ඉංග්‍රීසි අකුරු, SCP අංක, ඉමෝජි, උදෘත පාඨ (\"), හෝ අමතර විස්තර කිසිවක් දාන්න එපා.\n"
-        "5. උදාහරණ රටාවන්: 'යක්ෂයා එක්ක ගිවිසුමක් ගැහුවොත් වෙන දේ!', "
-        "'මෙයාගේ මූණ දිහා බැලුවොත් මරණය!', 'මේ ෆ්‍රිජ් එකේ චිත්‍ර බැලුවොත් ඉවරයි!'\n"
-        "6. Thumbnail එකේ දාන සිංහල වාක්‍යය පමණක් ප්‍රතිදානය කරන්න."
+        "1. උපරිම වචන 4 යි! (උපරිම අකුරු 28). දිග වාක්‍ය කිසිසේත්ම එපා!\n"
+        "2. වීඩියෝවේ ඇත්තම භයානක දේට කෙලින්ම අදාළ විය යුතුයි.\n"
+        "3. ඉංග්‍රීසි අකුරු, SCP අංක, ඉමෝජි, උදෘත පාඨ (\") කිසිවක් එපා.\n"
+        "4. හොඳ උදාහරණ: 'මේ ෆ්‍රිජ් එක අරින්න එපා!', 'මූණ බැලුවොත් මරණය!', "
+        "'රෑට මේක ඇහුණොත් දුවන්න!', 'කන්නාඩිය දිහා බලන්න එපා!'\n"
+        "5. Thumbnail එකේ දාන සිංහල වචන 2-4 පමණක් ප්‍රතිදානය කරන්න."
     )
     user_prompt = f"Original Video Title: {orig_title}\n"
     if context_snip:
         user_prompt += f"\nVideo Story Context:\n{context_snip}\n"
-    user_prompt += "\nWrite ONLY the 4-7 word viral Sinhala thumbnail caption:"
+    user_prompt += "\nWrite ONLY 2 to 4 punchy Sinhala words (max 28 chars):"
 
-    # Try Gemini first (strongest Sinhala), then ai_generate fallback
     for attempt in range(2):
         try:
             if attempt == 0 and GEMINI_API_KEYS:
-                raw = gemini_generate(sys_prompt, user_prompt, max_tokens=160)
+                raw = gemini_generate(sys_prompt, user_prompt, max_tokens=100)
             else:
-                raw = ai_generate(sys_prompt, user_prompt, max_tokens=160)
+                raw = ai_generate(sys_prompt, user_prompt, max_tokens=100)
             first_line = next((ln.strip() for ln in (raw or "").splitlines() if ln.strip()), "")
             cand = _clean_thumb_caption(first_line)
-            # Reject generic cliché or non-Sinhala responses
-            if _has_sinhala(cand) and len(cand.split()) >= 3 and "ඇඟ හිරිවැටෙනවා" not in cand:
-                if len(cand) > 58:
-                    words = cand.split()
-                    cand = " ".join(words[:7]).rstrip(",.;:-")
-                print(f"Generated Video-Specific Thumbnail Caption: {cand}")
+            cand = re.sub(r"[A-Za-z0-9]+", "", cand).strip()
+            cand = re.sub(r"\s+", " ", cand)
+            words = cand.split()
+            if _has_sinhala(cand) and len(words) >= 2:
+                if len(words) > 4:
+                    cand = " ".join(words[:4]).rstrip(",.;:-") + "!"
+                print(f"Generated Short Viral Thumbnail Hook: {cand}")
                 return cand
         except Exception as e:
-            print(f"Thumbnail caption Gemini attempt {attempt + 1} note: {str(e)[:120]}")
+            print(f"Thumbnail caption attempt {attempt + 1} note: {str(e)[:120]}")
 
     return ""
 
 
 def generate_youtube_metadata(orig_title, story_context=""):
     """
-    Generate a viral, curiosity-gap SINHALA-FIRST YouTube title, a video-specific
-    click-worthy Sinhala thumbnail caption from Gemini, description, and tags.
+    Generate a 100% SINHALA-FIRST curiosity-gap title (SCP code strictly at the end),
+    ultra-short 2-4 word mobile thumbnail hook, Sinhala description, and Sri Lankan tags.
     """
     scp_top, scp_num = _extract_scp_code(orig_title, "")
-    scp_tag = f"{scp_top}-{scp_num}" if scp_num != "FILE" else "SCP"
+    scp_tag = f"{scp_top}-{scp_num}" if scp_num != "FILE" else ""
 
-    # Dedicated Gemini call for the most clickable video-specific thumbnail caption
     dedicated_hook = generate_viral_thumbnail_caption(orig_title, story_context=story_context)
 
-    fallback_hook = dedicated_hook or "මේ භයානක සත්‍යය දැනගත්තොත් පුදුම වෙයි!"
-    fallback_title = _sanitize_youtube_text(f"{fallback_hook} | {scp_tag} සිංහල කතාව", 95)
+    fallback_hook = dedicated_hook or "මේක දැක්කොත් ඉවරයි!"
+    fallback_title = _sanitize_youtube_text(
+        f"{fallback_hook} - ඇඟ හිරිවැටෙන අභිරහස් සත්‍යය" + (f" | {scp_tag}" if scp_tag else ""),
+        95,
+    )
     fallback_desc = _sanitize_youtube_text(
         f"{fallback_hook}\n\n"
-        f"මුල් මාතෘකාව: {orig_title}\n"
         "මෙම භයානක අභිරහස් කතාව අවසානය තෙක්ම බලන්න!\n"
-        "තවත් මෙවැනි අභිරහස් හා භයානක කතා සඳහා Dark Files LK Subscribe කරන්න.\n\n"
-        "#DarkFilesLK #SCPSinhala #SinhalaHorror #Mystery #HorrorStory #SriLanka",
+        "තවත් මෙවැනි සිංහල අභිරහස් හා භයානක කතා සඳහා Dark Files LK Subscribe කරන්න.\n\n"
+        "#DarkFilesLK #SinhalaHorror #SCPSinhala #භයානකකතා #අභිරහස්කතා #SriLanka",
         4800,
     )
-    fallback_tags = ["Dark Files LK", "SCP Sinhala", "Sinhala Horror", scp_tag, "Mystery", "Sri Lanka"]
+    fallback_tags = [
+        "සිංහල හොල්මන් කතා", "අභිරහස් කතා", "භයානක කතා",
+        "Sinhala Horror", "SCP Sinhala", "Dark Files LK", "Mystery Sinhala", "Sri Lanka",
+    ]
+    if scp_tag:
+        fallback_tags.append(scp_tag)
 
     sys_prompt = (
-        "You are a viral Sri Lankan Sinhala Horror & SCP YouTube strategist (like SN Studio).\n"
-        "Given an English SCP video title and its story summary, create a high-CTR, curiosity-gap SINHALA title, "
-        "thumbnail hook, description, and tags specifically about THIS video's events.\n"
+        "You are a viral Sri Lankan Sinhala Horror & Mystery YouTube strategist.\n"
+        "Create a high-CTR, pure SINHALA curiosity-gap title, ultra-short thumbnail hook, description, and tags.\n"
         "STRICT RULES:\n"
-        "1. 'title' MUST start with an irresistible, scary, video-specific SINHALA sentence (in Sinhala script!) "
-        "and end with ' | SCP-XXX'. NEVER start with English words, NEVER use emojis at the start, keep under 85 characters.\n"
-        "2. 'thumb_hook' MUST be a short, shocking 4-to-7 word SINHALA curiosity hook specific to THIS video "
-        "(pure Sinhala script, NO English words, NO emojis, max 48 characters).\n"
-        "3. 'description' MUST be a 3-4 line engaging Sinhala description based on the video + 8 hashtags (#DarkFilesLK #SCPSinhala ...).\n"
+        "1. 'title' MUST be written in 100% natural, curiosity-driven SINHALA script (50-75 chars). "
+        "NEVER start with 'SCP' or ANY English word! Make Sri Lankan viewers curious immediately "
+        "(e.g., 'මේ ෆ්‍රිජ් එක ඇරපු හැමෝටම වුණු භයානක දේ!'). Do NOT put SCP code at the start.\n"
+        "2. 'thumb_hook' MUST be 2 to 4 punchy SINHALA words ONLY (max 28 chars, NO English, NO emojis).\n"
+        "3. 'description' MUST be 3-4 engaging lines in pure Sinhala + Sinhala/English horror hashtags.\n"
         '4. Return ONLY valid JSON: {"title": "...", "thumb_hook": "...", "description": "...", "tags": [...]}'
     )
 
-    user_msg = f"Original English SCP title: {orig_title}"
+    user_msg = f"Original English story title: {orig_title}"
     if story_context:
         user_msg += f"\n\nVideo Story Summary:\n{story_context[:1500]}"
 
@@ -1686,22 +1702,24 @@ def generate_youtube_metadata(orig_title, story_context=""):
         m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
         parsed = json.loads(m.group(0) if m else raw)
 
-        raw_title = re.sub(r"^[\W_]+", "", _sanitize_youtube_text(parsed.get("title") or "", 95)).strip()
-        raw_hook = _clean_thumb_caption(_sanitize_youtube_text(parsed.get("thumb_hook") or "", 60))
+        raw_title = re.sub(r"^[\W_A-Za-z0-9\-]+", "", _sanitize_youtube_text(parsed.get("title") or "", 82)).strip()
+        raw_hook = _clean_thumb_caption(_sanitize_youtube_text(parsed.get("thumb_hook") or "", 35))
+        raw_hook = re.sub(r"[A-Za-z0-9]+", "", raw_hook).strip()
         yt_desc = _sanitize_youtube_text(parsed.get("description") or fallback_desc, 4800)
-        yt_tags = [str(t)[:30] for t in (parsed.get("tags") or fallback_tags)[:10] if str(t).strip()]
+        yt_tags = [str(t)[:30] for t in (parsed.get("tags") or fallback_tags)[:12] if str(t).strip()]
 
-        yt_title = raw_title if _has_sinhala(raw_title) else fallback_title
-        if scp_tag not in yt_title and len(yt_title) + len(scp_tag) + 3 <= 98:
+        # Guarantee 100% Sinhala start; put SCP code strictly at the very end
+        yt_title = raw_title if _has_sinhala(raw_title) else fallback_title.split("|")[0].strip()
+        yt_title = re.sub(r"\s*\|\s*SCP[\-\s]*\d+\s*$", "", yt_title, flags=re.IGNORECASE).strip()
+        if scp_tag and len(yt_title) + len(scp_tag) + 3 <= 98:
             yt_title = f"{yt_title} | {scp_tag}"
 
-        # Prefer dedicated Gemini thumbnail caption; fallback to JSON hook, then Sinhala title
-        thumb_hook = dedicated_hook or (raw_hook if _has_sinhala(raw_hook) else yt_title.split("|")[0].strip())
-        if not _has_sinhala(thumb_hook):
-            thumb_hook = fallback_hook
+        thumb_hook = dedicated_hook or (raw_hook if _has_sinhala(raw_hook) else fallback_hook)
+        if len(thumb_hook.split()) > 4:
+            thumb_hook = " ".join(thumb_hook.split()[:4])
 
-        print(f"Generated Sinhala Title: {yt_title}")
-        print(f"Final Thumbnail Hook: {thumb_hook}")
+        print(f"Generated Pure Sinhala Title: {yt_title}")
+        print(f"Final Giant Thumbnail Hook: {thumb_hook}")
         return yt_title, yt_desc, (yt_tags or fallback_tags), thumb_hook
     except Exception as e:
         print(f"Metadata AI fallback note: {str(e)[:120]}")
@@ -1737,12 +1755,7 @@ def _render_speed_balanced_video_part(video, v_start, v_end, target_dur, out_mp4
     """
     Render ONE video time-frame [v_start, v_end] as a video-only clip whose exact
     duration equals target_dur while keeping playback speed strictly inside the
-    natural range [MIN_VIDEO_SPEED, MAX_VIDEO_SPEED] (0.80x - 2.00x):
-    - Within 0.80x..2.00x: smoothly speeds up or slows down the FULL segment.
-    - Above 2.00x: caps speed at a natural 1.50x and pulls 2-3 evenly spaced
-      sub-clips from inside THIS exact [v_start, v_end] frame (zero fast-forward!).
-    - Below 0.80x: slows smoothly to 0.80x and gently holds the final frame.
-    Result: exact sync to voice, ZERO silence, natural visual pacing.
+    natural range [MIN_VIDEO_SPEED, MAX_VIDEO_SPEED] (0.80x - 2.00x).
     """
     v_dur = max(v_end - v_start, 0.5)
     t_dur = max(float(target_dur), 0.35)
@@ -1769,7 +1782,6 @@ def _render_speed_balanced_video_part(video, v_start, v_end, target_dur, out_mp4
     vfade_out = f",fade=t=out:st={max(t_dur - 0.7, 0.1):.2f}:d=0.7" if is_last else ""
 
     if needed_speed <= MAX_VIDEO_SPEED:
-        # Smooth full-segment speed balance (clamped safely at MIN_VIDEO_SPEED..MAX_VIDEO_SPEED)
         eff_speed = max(MIN_VIDEO_SPEED, min(MAX_VIDEO_SPEED, needed_speed))
         rendered_v_dur = v_dur / eff_speed
         tpad_fx = ""
@@ -1786,8 +1798,6 @@ def _render_speed_balanced_video_part(video, v_start, v_end, target_dur, out_mp4
         )
         mode_note = f"{eff_speed:.2f}x full-part"
     else:
-        # Video is >2x longer than voice: cap speed at natural 1.50x and sample 2-3 evenly
-        # spaced sub-clips INSIDE [v_start, v_end] so it never looks like fast-forward
         eff_speed = min(1.50, MAX_VIDEO_SPEED)
         sub_n = max(2, min(3, int(round(t_dur / 12.0)) or 2))
         out_each = t_dur / sub_n
@@ -1853,7 +1863,6 @@ def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
         silent_audio(out_aac, 2.0)
         return 2.0
 
-    # 1. Join voice clips continuously with silky 40ms acrossfade (zero gap between frames)
     if len(valid) == 1:
         master_voice = valid[0]
     else:
@@ -1877,7 +1886,6 @@ def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
     total_voice_dur = media_duration(master_voice)
     fade_out_st = max(total_voice_dur - 0.65, 0.1)
 
-    # 2. Mix ONE continuous dark ambience bed underneath the uninterrupted voice
     if ADD_DARK_AMBIENCE:
         afilter = (
             f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.22[voice];"
@@ -1915,14 +1923,7 @@ def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
 
 def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     """
-    Zero-Silence Continuous-Voice & Speed-Balanced Full-Video Engine:
-    1. Splits the full video into N <= 10 contiguous time frames.
-    2. Generates continuous Sinhala narration for those exact N frames (Intro
-       folded into Frame 1, Outro into Final Frame).
-    3. Voices each frame cleanly at 1.0x speed with dead silences removed.
-    4. Speeds up or slows down each FULL video frame to match its exact voice
-       window (accounting for the 40ms audio crossfade), so total video == total
-       continuous voice with ZERO silent areas anywhere!
+    Zero-Silence Continuous-Voice & Speed-Balanced Full-Video Engine.
     """
     print(f"Editing video ({VIDEO_MODE} mode, <= {MAX_TIME_FRAMES} Frames Zero-Silence Speed Sync)...")
 
@@ -1934,7 +1935,6 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     wm_path = os.path.join(wd, "watermark.png")
     make_watermark_overlay(wm_path, w, h)
 
-    # 1. Fetch timestamped transcript & split FULL video into <= 10 contiguous time frames
     segments = fetch_youtube_transcript(vid, wd)
     if not segments:
         segments = transcribe_long_audio_groq(video, wd)
@@ -1969,15 +1969,12 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
         voice_clips.append(ch_mp3)
         voice_durs.append(a_dur)
 
-    # 2. Build ONE uninterrupted continuous master audio track across the full video
     master_aac = os.path.join(wd, "master_audio.m4a")
     master_audio_dur = _build_continuous_master_audio(voice_clips, master_aac, wd, xfade_sec=xfade_sec)
 
-    # 3. Render each full video part speed-adjusted to match its exact voice window
     scene_video_mp4s = []
     num_frames = len(chapters)
     for idx, (ch, a_dur) in enumerate(zip(chapters, voice_durs)):
-        # Subtract crossfade overlap on non-last frames so video boundaries stay 100% locked
         v_target = max(0.35, a_dur - (xfade_sec if idx < num_frames - 1 else 0.0))
         scene_v_mp4 = os.path.join(wd, f"scene_video_{idx:02d}.mp4")
         _render_speed_balanced_video_part(
@@ -1994,7 +1991,6 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
         )
         scene_video_mp4s.append(scene_v_mp4)
 
-    # 4. Seamlessly concatenate all speed-balanced video parts
     joined_video = os.path.join(wd, "joined_video_only.mp4")
     if len(scene_video_mp4s) == 1:
         shutil.copy2(scene_video_mp4s[0], joined_video)
@@ -2002,7 +1998,7 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
         join_list = os.path.join(wd, "join_scenes.txt")
         with open(join_list, "w", encoding="utf-8") as jf:
             for sp in scene_video_mp4s:
-                safe_sp = sp.replace("'", "'\''")
+                safe_sp = sp.replace("'", "'\\''")
                 jf.write(f"file '{safe_sp}'\n")
         run(
             [
@@ -2012,7 +2008,6 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
             timeout=600,
         )
 
-    # 5. Mux joined speed-balanced video + uninterrupted continuous master audio
     run(
         [
             "ffmpeg", "-y",
@@ -2036,28 +2031,31 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     return " ".join(story_chapters)[:2400]
 
 
+# ==================================================================
+# High-CTR Mobile-First Thumbnail Generator (Full-Screen + Giant Sinhala Text)
+# ==================================================================
+
 def generate_cf_horror_bg(orig_title, out_path):
     """
-    Generate a dramatic, text-free 1280x720 horror thumbnail background via
-    Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell, free daily tier).
+    Generate a dramatic, high-CTR, full-bleed 1280x720 horror thumbnail visual
+    with ONE clear scary focal subject and dark negative space at the bottom for giant text.
     """
     if not (CF_ACCOUNT_ID and CF_API_TOKEN):
         return False
 
     img_prompt = (
-        f"Ultra-detailed dark cinematic horror illustration inspired by {orig_title}, "
-        "eerie shadowy monster silhouette in a dimly lit abandoned laboratory corridor, "
-        "dramatic red and cold cyan volumetric lighting, intense suspenseful atmosphere, "
-        "high contrast YouTube thumbnail composition, 16:9 widescreen, clean composition, "
-        "strictly no text, no letters, no logos, no watermarks"
+        f"Dramatic close-up cinematic horror scene inspired by {orig_title}, "
+        "single terrifying mysterious focal subject in sharp focus, glowing eerie eyes or unsettling anomaly, "
+        "high contrast red and cold teal rim lighting, moody dark shadows at the bottom third for composition balance, "
+        "photorealistic movie poster quality, 16:9 widescreen, strictly no text, no letters, no logos, no watermarks"
     )
     try:
         ai_p = ai_generate(
-            "Write a single vivid English image-generation prompt (under 55 words) for a terrifying, "
-            "high-CTR YouTube horror thumbnail artwork inspired by the given SCP/mystery video title. "
-            "Focus on dramatic lighting, eerie shadows, and cinematic composition. "
+            "Write a single vivid English image-generation prompt (under 55 words) for a high-CTR YouTube "
+            "horror/mystery thumbnail inspired by the given story. Focus on ONE dramatic, eye-catching focal subject "
+            "(scary face, eerie object, or shocking reaction) with bright contrast and dark space at the bottom. "
             "MUST end with: '16:9 widescreen, no text, no letters, no watermarks'. Output ONLY the prompt.",
-            f"Video title: {orig_title}",
+            f"Video story: {orig_title}",
             max_tokens=160,
         )
         if ai_p and len(ai_p) > 20:
@@ -2065,7 +2063,7 @@ def generate_cf_horror_bg(orig_title, out_path):
     except Exception:
         pass
 
-    print("Generating AI horror thumbnail artwork via Cloudflare Workers AI (flux-1-schnell)...")
+    print("Generating high-CTR AI horror thumbnail visual via Cloudflare Workers AI...")
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{CF_IMAGE_MODEL}"
     headers = {
         "Authorization": f"Bearer {CF_API_TOKEN}",
@@ -2104,7 +2102,7 @@ def generate_cf_horror_bg(orig_title, out_path):
             top = (nh - th) // 2
             im = im.crop((left, top, left + tw, top + th))
             im.save(out_path, "JPEG", quality=94)
-            print("Cloudflare AI horror background generated!")
+            print("Cloudflare AI horror visual generated!")
             return True
         finally:
             if os.path.exists(tmp_raw):
@@ -2134,14 +2132,14 @@ def _split_balanced_two_lines(draw, text, si_font, en_font):
     return best_pair or [text.strip()]
 
 
-def _fit_balanced_thumb_lines(draw, text, si_path, en_path, max_width, start_size=56, min_size=34):
+def _fit_balanced_thumb_lines(draw, text, si_path, en_path, max_width, start_size=114, min_size=74):
     """
     Auto-fit the ENTIRE Sinhala caption onto 1 or 2 balanced lines without EVER
     dropping or truncating a single word!
     """
     clean = re.sub(r"\s+", " ", (text or "").strip())
     if not clean:
-        clean = "භයානක අභිරහස් කතාව!"
+        clean = "මේක දැක්කොත් ඉවරයි!"
 
     for size in range(start_size, min_size - 1, -2):
         try:
@@ -2151,16 +2149,13 @@ def _fit_balanced_thumb_lines(draw, text, si_path, en_path, max_width, start_siz
             si_f = en_f = ImageFont.load_default()
             return [clean], si_f, en_f, size
 
-        # Single line fits cleanly
         if _measure_mixed_width(draw, clean, si_f, en_f) <= max_width:
             return [clean], si_f, en_f, size
 
-        # Try visually balanced 2-line split
         pair = _split_balanced_two_lines(draw, clean, si_f, en_f)
         if all(_measure_mixed_width(draw, ln, si_f, en_f) <= max_width for ln in pair):
             return pair, si_f, en_f, size
 
-    # Fallback at min_size (still keeps ALL words)
     try:
         si_f = ImageFont.truetype(si_path, min_size)
         en_f = ImageFont.truetype(en_path, max(22, min_size - 2))
@@ -2207,88 +2202,54 @@ def _extract_scp_code(orig_title, yt_title):
     return "SCP", "FILE"
 
 
-def make_thumb(video, thumb_path, title="භයානක අභිරහස් කතාව", orig_title=None, thumb_hook=None, story_context=""):
+def make_thumb(video, thumb_path, title="මේක දැක්කොත් ඉවරයි!", orig_title=None, thumb_hook=None, story_context=""):
     """
-    Generate a high-CTR 1280x720 Sri Lankan SCP YouTube Thumbnail:
-    - Top solid dark header band with auto-fitted, balanced 2-line Sinhala viral hook
-      (Line 1 crisp white, Line 2 high-contrast electric yellow) — ZERO truncated words!
-    - Clean red-accented English SCP subtitle beneath the Sinhala hook
-    - Iconic giant crimson red circle badge on top-left ('SCP' + number) with white outline
-    - Bottom 70% cinematic artwork (Cloudflare FLUX AI artwork OR video-frame horror collage)
-    - Bottom-center black hook bar for maximum mobile readability
+    High-CTR Mobile-First 1280x720 YouTube Thumbnail:
+    - 100% Full-bleed dramatic visual (NO repetitive red circle, NO top black bar, NO tiny text!)
+    - Smooth bottom dark gradient for instant text pop
+    - ONLY 2 to 4 GIANT bold Sinhala words (74px-114px) with heavy black outline + drop shadow
     """
     w, h = 1280, 720
-    header_h = 224
-    art_h = h - header_h
-
     raw_bg = thumb_path + "_raw_bg.jpg"
-    raw_frame2 = thumb_path + "_raw_f2.jpg"
+
     art_seed = f"{orig_title or title} - {story_context[:260]}" if story_context else (orig_title or title)
     got_cf_bg = generate_cf_horror_bg(art_seed, raw_bg)
 
     if not got_cf_bg:
         dur = media_duration(video)
-        t1 = min(15.0, max(dur * 0.25, 0.5))
-        t2 = min(max(dur * 0.65, t1 + 1.0), max(dur - 1.0, 0.5))
+        t1 = min(max(dur * 0.30, 2.0), max(dur - 2.0, 0.5))
         run(
             [
                 "ffmpeg", "-y", "-ss", f"{t1:.2f}", "-i", video,
                 "-frames:v", "1", "-update", "1",
-                "-vf", f"scale={w}:{art_h}:force_original_aspect_ratio=increase,crop={w}:{art_h},eq=contrast=1.18:saturation=1.15:brightness=-0.04",
+                "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},eq=contrast=1.22:saturation=1.20:brightness=-0.02",
                 "-q:v", "2", raw_bg,
             ],
             timeout=120,
         )
-        try:
-            run(
-                [
-                    "ffmpeg", "-y", "-ss", f"{t2:.2f}", "-i", video,
-                    "-frames:v", "1", "-update", "1",
-                    "-vf", "scale=360:360:force_original_aspect_ratio=increase,crop=360:360,eq=contrast=1.22:saturation=1.1",
-                    "-q:v", "2", raw_frame2,
-                ],
-                timeout=120,
-            )
-        except Exception:
-            pass
 
     try:
-        canvas = Image.new("RGBA", (w, h), (5, 5, 7, 255))
+        # 1. Full-bleed 1280x720 dramatic visual
+        canvas = Image.open(raw_bg).convert("RGBA")
+        if canvas.size != (w, h):
+            scale = max(w / canvas.width, h / canvas.height)
+            nw, nh = int(round(canvas.width * scale)), int(round(canvas.height * scale))
+            canvas = canvas.resize((nw, nh), Image.LANCZOS)
+            left, top = (nw - w) // 2, (nh - h) // 2
+            canvas = canvas.crop((left, top, left + w, top + h))
 
-        # Place bottom artwork (y = header_h .. h)
-        art_im = Image.open(raw_bg).convert("RGBA")
-        scale = max(w / art_im.width, art_h / art_im.height)
-        nw, nh = int(round(art_im.width * scale)), int(round(art_im.height * scale))
-        art_im = art_im.resize((nw, nh), Image.LANCZOS)
-        left = (nw - w) // 2
-        top = (nh - art_h) // 2
-        art_im = art_im.crop((left, top, left + w, top + art_h))
-
-        # Smooth dark vignette at top edge of artwork so header blends seamlessly
-        vig = Image.new("RGBA", (w, art_h), (0, 0, 0, 0))
-        vd = ImageDraw.Draw(vig)
-        for y in range(0, 52):
-            a = int(200 * (1.0 - y / 52.0))
-            vd.line([(0, y), (w, y)], fill=(5, 5, 7, a))
-        art_im = Image.alpha_composite(art_im, vig)
-        canvas.paste(art_im, (0, header_h))
-
-        # Optional circular zoomed inset if second video frame exists
-        if os.path.exists(raw_frame2) and not got_cf_bg:
-            try:
-                ins = Image.open(raw_frame2).convert("RGBA").resize((240, 240), Image.LANCZOS)
-                mask = Image.new("L", (240, 240), 0)
-                ImageDraw.Draw(mask).ellipse([0, 0, 239, 239], fill=255)
-                ring_x, ring_y = 290, 415
-                d_tmp = ImageDraw.Draw(canvas)
-                d_tmp.ellipse([ring_x - 6, ring_y - 6, ring_x + 246, ring_y + 246], fill=(245, 245, 245, 235))
-                canvas.paste(ins, (ring_x, ring_y), mask)
-            except Exception:
-                pass
+        # 2. Strong bottom-up dark gradient so giant Sinhala words pop on mobile
+        grad = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        gd = ImageDraw.Draw(grad)
+        grad_start_y = int(h * 0.42)
+        for y in range(grad_start_y, h):
+            ratio = (y - grad_start_y) / float(h - grad_start_y)
+            alpha = int(235 * (ratio ** 1.35))
+            gd.line([(0, y), (w, y)], fill=(5, 5, 8, alpha))
+        canvas = Image.alpha_composite(canvas, grad)
 
         d = ImageDraw.Draw(canvas)
 
-        # Load Sinhala & English fonts
         sinhala_fonts = [
             "/usr/share/fonts/truetype/noto/NotoSansSinhala-Bold.ttf",
             "/usr/share/fonts/truetype/noto/NotoSansSinhala-Regular.ttf",
@@ -2302,92 +2263,44 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         si_path = next((p for p in sinhala_fonts if os.path.exists(p)), FONT_PATH)
         en_path = next((p for p in en_candidates if os.path.exists(p)), FONT_PATH)
 
-        try:
-            en_sub_font = ImageFont.truetype(en_path, 30)
-            circle_top_font = ImageFont.truetype(en_path, 76)
-            circle_num_font = ImageFont.truetype(en_path, 86)
-            bar_si_font = ImageFont.truetype(si_path, 32)
-            bar_en_font = ImageFont.truetype(en_path, 30)
-        except Exception:
-            en_sub_font = circle_top_font = circle_num_font = bar_si_font = bar_en_font = ImageFont.load_default()
-
-        # 1. Giant Iconic Red SCP Circle Badge (top-left, overlapping header & art)
-        cx, cy, rad = 165, 165, 145
-        d.ellipse([cx - rad + 5, cy - rad + 7, cx + rad + 5, cy + rad + 7], fill=(0, 0, 0, 180))
-        d.ellipse(
-            [cx - rad, cy - rad, cx + rad, cy + rad],
-            fill=(198, 12, 18, 255),
-            outline=(255, 255, 255, 235),
-            width=4,
-        )
-        scp_top, scp_num = _extract_scp_code(orig_title, title)
-        tb1 = d.textbbox((0, 0), scp_top, font=circle_top_font)
-        tb2 = d.textbbox((0, 0), scp_num, font=circle_num_font)
-        w1, h1 = tb1[2] - tb1[0], tb1[3] - tb1[1]
-        w2, h2 = tb2[2] - tb2[0], tb2[3] - tb2[1]
-        d.text((cx - w1 // 2, cy - h1 - 12), scp_top, font=circle_top_font, fill=(255, 255, 255, 255))
-        d.text((cx - w2 // 2, cy + 6), scp_num, font=circle_num_font, fill=(255, 255, 255, 255))
-
-        # 2. Top-Right Auto-Fitted Balanced Sinhala Viral Hook (NEVER truncated!)
-        right_x0, right_x1 = 335, w - 35
-        right_w = right_x1 - right_x0
+        # 3. Clean 2-4 word GIANT Sinhala hook ONLY (zero clutter!)
         clean_si = _clean_thumb_caption(re.sub(r"#\S+", "", (thumb_hook or title or "")).split("|")[0])
+        clean_si = re.sub(r"[A-Za-z0-9]+", "", clean_si).strip()
+        clean_si = re.sub(r"\s+", " ", clean_si)
         if not clean_si:
-            clean_si = "මේ භයානක අභිරහස දැනගත්තොත් පුදුම වෙයි!"
+            clean_si = "මේක දැක්කොත් ඉවරයි!"
+        if len(clean_si.split()) > 4:
+            clean_si = " ".join(clean_si.split()[:4])
 
         lines, si_head_font, en_head_font, used_sz = _fit_balanced_thumb_lines(
-            d, clean_si, si_path, en_path, max_width=right_w - 24, start_size=56, min_size=34
+            d, clean_si, si_path, en_path, max_width=w - 110, start_size=114, min_size=74
         )
-        line_gap = int(used_sz * 1.28)
+        line_gap = int(used_sz * 1.22)
         block_h = line_gap * len(lines)
-        # Center headline vertically in the space above the English subtitle (y = 10 .. header_h - 54)
-        avail_h = header_h - 56
-        y_head = max(12, 10 + (avail_h - block_h) // 2)
+        # Position cleanly in lower third (above YouTube duration badge area)
+        y_head = h - block_h - 46
 
         for idx_ln, ln in enumerate(lines):
             lw = _measure_mixed_width(d, ln, si_head_font, en_head_font)
-            lx = right_x0 + max(0, (right_w - lw) // 2)
-            # Line 1 crisp bright white; Line 2 eye-catching electric yellow for max CTR
-            text_fill = (255, 255, 255, 255) if (idx_ln == 0 and len(lines) > 1) else (255, 218, 42, 255)
-            # Subtle dark drop shadow for sharp legibility
-            _draw_mixed_line(d, lx + 3, y_head + 3, ln, si_head_font, en_head_font, fill=(0, 0, 0, 220))
-            _draw_mixed_line(d, lx, y_head, ln, si_head_font, en_head_font, fill=text_fill)
+            lx = max(40, (w - lw) // 2)
+            # Line 1 pure white, Line 2 electric yellow (or electric yellow if single line)
+            text_fill = (255, 255, 255, 255) if (idx_ln == 0 and len(lines) > 1) else (255, 224, 0, 255)
+            # Heavy drop shadow
+            _draw_mixed_line(
+                d, lx + 6, y_head + 6, ln, si_head_font, en_head_font,
+                fill=(0, 0, 0, 235), stroke_w=9, stroke_fill=(0, 0, 0, 235),
+            )
+            # Main giant bold text with thick black stroke
+            _draw_mixed_line(
+                d, lx, y_head, ln, si_head_font, en_head_font,
+                fill=text_fill, stroke_w=9, stroke_fill=(0, 0, 0, 255),
+            )
             y_head += line_gap
 
-        # 3. Clean Uppercase English Subtitle directly beneath Sinhala headline
-        sub_en = re.sub(r"[^A-Za-z0-9\s\-:\.'!?]", "", orig_title or "").strip().upper()
-        if len(sub_en) > 38:
-            sub_en = sub_en[:37].rsplit(" ", 1)[0]
-        if not sub_en:
-            sub_en = "SINHALA HORROR STORY"
-        sb = d.textbbox((0, 0), sub_en, font=en_sub_font)
-        sw = sb[2] - sb[0]
-        sx = right_x0 + max(0, (right_w - sw) // 2)
-        d.text((sx, header_h - 46), sub_en, font=en_sub_font, fill=(235, 78, 72, 255))
-
-        # 4. Bottom-Center Black Hook Strip
-        hook_text = f"{scp_top} {scp_num} සම්පූර්ණ සිංහල කතාව"
-        hw = _measure_mixed_width(d, hook_text, bar_si_font, bar_en_font)
-        pad_x = 34
-        bar_w = min(w - 160, hw + pad_x * 2)
-        bx0 = max(40, (w - bar_w) // 2 - 45)
-        by0 = h - 72
-        d.rounded_rectangle([bx0, by0, bx0 + bar_w, h - 14], radius=8, fill=(0, 0, 0, 232))
-        _draw_mixed_line(
-            d,
-            bx0 + max(12, (bar_w - hw) // 2),
-            by0 + 7,
-            hook_text,
-            bar_si_font,
-            bar_en_font,
-            fill=(255, 255, 255, 255),
-        )
-
-        canvas.convert("RGB").save(thumb_path, "JPEG", quality=94)
+        canvas.convert("RGB").save(thumb_path, "JPEG", quality=95)
     finally:
-        for tmp_f in (raw_bg, raw_frame2):
-            if os.path.exists(tmp_f):
-                os.remove(tmp_f)
+        if os.path.exists(raw_bg):
+            os.remove(raw_bg)
 
 
 # ==================================================================
@@ -2502,6 +2415,7 @@ def upload_to_youtube_v3(video_path, thumb_path, yt_title, yt_desc, yt_tags):
             "tags": yt_tags,
             "categoryId": YOUTUBE_CATEGORY_ID,
             "defaultLanguage": "si",
+            "defaultAudioLanguage": "si",
         },
         "status": {
             "privacyStatus": YOUTUBE_PRIVACY,
