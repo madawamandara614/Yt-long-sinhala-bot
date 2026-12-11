@@ -108,7 +108,7 @@ GEMINI_MODELS = [
     m.strip()
     for m in os.getenv(
         "GEMINI_MODELS",
-        "gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite",
+        "gemini-2.5-flash,gemini-2.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash,gemini-2.0-flash",
     ).split(",")
     if m.strip()
 ]
@@ -976,12 +976,13 @@ def transcribe_long_audio_groq(video_path, wd):
 # ==================================================================
 # AI Storyteller: Gemini API (Primary — Best Sinhala) -> Groq Fallback
 # ==================================================================
-def gemini_generate(system_prompt, user_prompt, max_tokens=4096):
+def gemini_generate(system_prompt, user_prompt, max_tokens=4096, temperature=None):
     global _GEMINI_KEY_IDX
     if not GEMINI_API_KEYS:
         raise Exception("GEMINI_API_KEY is not set.")
     last_err = None
     num_keys = len(GEMINI_API_KEYS)
+    safe_max_tokens = max(int(max_tokens or 1024), 768)
 
     for model in GEMINI_MODELS:
         for attempt in range(num_keys):
@@ -991,10 +992,13 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=4096):
                 f"{model}:generateContent"
             )
             headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+            gen_cfg = {"maxOutputTokens": safe_max_tokens}
+            if temperature is not None:
+                gen_cfg["temperature"] = float(temperature)
             payload = {
                 "system_instruction": {"parts": [{"text": system_prompt}]},
                 "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                "generationConfig": {"maxOutputTokens": max_tokens},
+                "generationConfig": gen_cfg,
             }
             try:
                 r = requests.post(endpoint, headers=headers, json=payload, timeout=55)
@@ -1010,7 +1014,8 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=4096):
                 candidates = data.get("candidates") or []
                 if candidates:
                     parts = (candidates[0].get("content") or {}).get("parts") or []
-                    text = "".join(p.get("text", "") for p in parts).strip()
+                    non_thought = [p.get("text", "") for p in parts if not p.get("thought") and p.get("text")]
+                    text = "".join(non_thought if non_thought else [p.get("text", "") for p in parts]).strip()
                     if text:
                         _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
                         print(f" [AI Engine: Gemini {model}]")
@@ -1857,43 +1862,96 @@ def _clean_thumb_caption(text):
     return t
 
 
+_BANNED_GENERIC_HOOKS = (
+    "මේ භයානක සත්‍යය දැනගත්තොත් පුදුම වෙයි",
+    "මේ භයානක අභිරහස ඇහුවොත් ඇඟ හිරිවැටෙනවා",
+    "භයානක අභිරහස් කතාව",
+    "ඇඟ හිරිවැටෙනවා",
+    "පුදුම වෙයි",
+)
+
+
+def _is_generic_hook(text):
+    t = (text or "").strip()
+    if not t or not _has_sinhala(t):
+        return True
+    return any(b in t for b in _BANNED_GENERIC_HOOKS)
+
+
 def generate_viral_thumbnail_caption(orig_title, story_context=""):
-    context_snip = (story_context or "").strip()[:1800]
+    """
+    Generate a 100% unique, video-specific, high-CTR Sinhala YouTube thumbnail hook (3-5 words)
+    tailored strictly to THIS video's actual SCP anomaly, creature, disease, or twist.
+    Never reuses generic filler sentences across videos.
+    """
+    context_snip = (story_context or "").strip()[:2400]
     sys_prompt = (
-        "ඔබ ශ්‍රී ලංකාවේ වැඩිම Views ගන්නා Horror / Mystery / SCP YouTube නාලිකාවක "
-        "(SN Studio / Dark Files LK වැනි) ප්‍රවීණ Thumbnail Copywriter කෙනෙකි.\n"
-        "ලබා දී ඇති වීඩියෝවේ මාතෘකාව සහ කතාවේ සාරාංශය කියවා, ප්‍රේක්ෂකයා දැක්ක ගමන් "
-        "CLICK කරන්න හිතෙන, කුතුහලය උපරිමයෙන් අවුස්සන සිංහල Thumbnail Caption එකක් පමණක් ලියන්න.\n\n"
-        "අනිවාර්ය නීති:\n"
-        "1. වීඩියෝවේ ඇත්තම සිදුවීමට, සත්වයාට, හෝ භයානක ගිවිසුමට/අභිරහසට කෙලින්ම අදාළ විය යුතුයි.\n"
-        "2. 'මේ භයානක අභිරහස ඇහුවොත් ඇඟ හිරිවැටෙනවා' වගේ සාමාන්‍ය පොදු වාක්‍ය කිසිසේත්ම එපා!\n"
-        "3. Mobile තිරයේ ඉතා ලොකුවට පෙනෙන ලෙස වචන 2 සිට 5 දක්වා ඉතා කෙටි, තියුණු කථන සිංහල වාක්‍යයක් පමණක් ලියන්න (උපරිම අකුරු 34).\n"
-        "4. ඉංග්‍රීසි අකුරු, SCP අංක, ඉමෝජි, උදෘත පාඨ (\"), හෝ අමතර විස්තර කිසිවක් දාන්න එපා.\n"
-        "5. උදාහරණ රටාවන්: 'යක්ෂයා එක්ක ගිවිසුමක්!', "
-        "'මූණ දිහා බැලුවොත් මරණය!', 'මේ හීනේ දැක්කොත් ඉවරයි!'\n"
-        "6. Thumbnail එකේ දාන සිංහල වාක්‍යය පමණක් ප්‍රතිදානය කරන්න."
+        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය Horror / SCP Mystery YouTube නාලිකාවක "
+        "(Dark Files LK / SN Studio වැනි) ප්‍රධාන Thumbnail Copywriter කෙනෙකි.\n"
+        "ලබා දී ඇති වීඩියෝවේ මාතෘකාව සහ සම්පූර්ණ කතාව හොඳින් කියවා, මේ වීඩියෝවටම විතරක් අදාළ වෙන "
+        "අතිශය කුතුහලය අවුස්සන සිංහල Thumbnail Caption 3ක් නිර්මාණය කරන්න.\n\n"
+        "දැඩි නීති:\n"
+        "1. කතාවේ තියෙන ඇත්තම දේ (උදා: දිලීර ආසාදනය, ෆ්‍රිජ් එකේ චිත්‍ර, යක්ෂ ගිවිසුම, රෑ හීනේ, කණ්ණාඩිය, මුහුදු රකුසා) "
+        "කෙළින්ම Caption එක ඇතුළේ තියෙන්නම ඕනේ!\n"
+        "2. කිසිම විටෙක 'මේ භයානක සත්‍යය දැනගත්තොත් පුදුම වෙයි', 'ඇඟ හිරිවැටෙනවා', 'භයානක අභිරහස් කතාව' "
+        "වගේ පොදු වාක්‍ය ලියන්න එපා!\n"
+        "3. හැම Caption එකක්ම වචන 3 සිට 5 දක්වා ඉතා කෙටි, ෆෝන් එකෙන් තත්පරයෙන් කියවන්න පුළුවන් "
+        "ස්වභාවික කථන සිංහල වාක්‍යයක් විය යුතුයි (උපරිම අකුරු 36).\n"
+        "4. ඉංග්‍රීසි අකුරු, SCP අංක, ඉමෝජි, අංක (1., 2.), හෝ උදෘත පාඨ (\") කිසිවක් දාන්න එපා.\n"
+        "5. හොඳම Caption 3 පේළි 3කට පමණක් ලියන්න."
     )
     user_prompt = f"Original Video Title: {orig_title}\n"
     if context_snip:
-        user_prompt += f"\nVideo Story Context:\n{context_snip}\n"
-    user_prompt += "\nWrite ONLY the 2-5 word viral Sinhala thumbnail caption:"
+        user_prompt += f"\nVideo Story Summary:\n{context_snip}\n"
+    user_prompt += (
+        "\nWrite 3 unique, super-attractive, video-specific 3-5 word Sinhala thumbnail captions "
+        "(one per line, pure Sinhala only):"
+    )
 
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             if attempt == 0 and GEMINI_API_KEYS:
-                raw = gemini_generate(sys_prompt, user_prompt, max_tokens=160)
+                raw = gemini_generate(sys_prompt, user_prompt, max_tokens=1024, temperature=0.85)
+            elif attempt == 1 and GEMINI_API_KEYS:
+                raw = gemini_generate(sys_prompt, user_prompt, max_tokens=1024, temperature=0.95)
             else:
-                raw = ai_generate(sys_prompt, user_prompt, max_tokens=160)
-            first_line = next((ln.strip() for ln in (raw or "").splitlines() if ln.strip()), "")
-            cand = _clean_thumb_caption(first_line)
-            if _has_sinhala(cand) and len(cand.split()) >= 2 and "ඇඟ හිරිවැටෙනවා" not in cand:
-                if len(cand) > 48:
-                    words = cand.split()
-                    cand = " ".join(words[:5]).rstrip(",.;:-")
-                print(f"Generated Video-Specific Thumbnail Caption: {cand}")
-                return cand
+                raw = ai_generate(sys_prompt, user_prompt, max_tokens=1024)
+
+            candidates = []
+            for ln in (raw or "").splitlines():
+                s = re.sub(r"^\s*[\d\-\*\•\)\.]+\s*", "", ln).strip()
+                s = _clean_thumb_caption(s)
+                w_cnt = len(s.split())
+                if not _is_generic_hook(s) and 2 <= w_cnt <= 6:
+                    if len(s) > 42:
+                        s = " ".join(s.split()[:5]).rstrip(",.;:-")
+                    candidates.append(s)
+
+            if candidates:
+                best = sorted(
+                    candidates,
+                    key=lambda x: (
+                        0 if 3 <= len(x.split()) <= 5 else 1,
+                        0 if len(x) <= 34 else 1,
+                        abs(len(x) - 26),
+                    ),
+                )[0]
+                print(f"Generated Video-Specific Thumbnail Caption: {best}")
+                return best
         except Exception as e:
-            print(f"Thumbnail caption Gemini attempt {attempt + 1} note: {str(e)[:120]}")
+            print(f"Thumbnail caption AI attempt {attempt + 1} note: {str(e)[:140]}")
+
+    if context_snip:
+        sents = [s.strip() for s in re.split(r"[.!?\n]+", context_snip) if _has_sinhala(s)]
+        for s in sents:
+            if any(skip in s for skip in ("අද අපි කතා කරන්න", "සබ්ස්ක්‍රයිබ්")):
+                continue
+            words = _clean_thumb_caption(s).split()
+            if len(words) >= 3:
+                dyn = " ".join(words[:4]).rstrip(",.;:-") + "!"
+                if not _is_generic_hook(dyn):
+                    print(f"Extracted Dynamic Story Thumbnail Caption: {dyn}")
+                    return dyn
     return ""
 
 
@@ -1901,7 +1959,7 @@ def generate_youtube_metadata(orig_title, story_context=""):
     scp_top, scp_num = _extract_scp_code(orig_title, "")
     scp_tag = f"{scp_top}-{scp_num}" if scp_num != "FILE" else "SCP"
     dedicated_hook = generate_viral_thumbnail_caption(orig_title, story_context=story_context)
-    fallback_hook = dedicated_hook or "මේ භයානක සත්‍යය දැනගත්තොත් පුදුම වෙයි!"
+    fallback_hook = dedicated_hook or f"{scp_tag} රහස හෙළිවුණා!"
     fallback_title = _sanitize_youtube_text(f"{fallback_hook} | {scp_tag} සිංහල කතාව", 95)
     fallback_desc = _sanitize_youtube_text(
         f"{fallback_hook}\n\n"
@@ -1914,23 +1972,23 @@ def generate_youtube_metadata(orig_title, story_context=""):
     fallback_tags = ["Dark Files LK", "SCP Sinhala", "Sinhala Horror", scp_tag, "Mystery", "Sri Lanka"]
 
     sys_prompt = (
-        "You are a viral Sri Lankan Sinhala Horror & SCP YouTube strategist (like SN Studio).\n"
+        "You are a viral Sri Lankan Sinhala Horror & SCP YouTube strategist (like SN Studio / Dark Files LK).\n"
         "Given an English SCP video title and its story summary, create a high-CTR, curiosity-gap SINHALA title, "
-        "thumbnail hook, description, and tags specifically about THIS video's events.\n"
+        "thumbnail hook, description, and tags specifically about THIS video's exact anomaly and events.\n"
         "STRICT RULES:\n"
         "1. 'title' MUST start with an irresistible, scary, video-specific SINHALA sentence (in Sinhala script!) "
         "and end with ' | SCP-XXX'. NEVER start with English words, NEVER use emojis at the start, keep under 85 characters.\n"
-        "2. 'thumb_hook' MUST be a short, shocking 2-to-5 word SINHALA curiosity hook specific to THIS video "
-        "(pure Sinhala script, NO English words, NO emojis, max 34 characters).\n"
+        "2. 'thumb_hook' MUST be a short, shocking 3-to-5 word SINHALA curiosity hook specific to THIS video's exact monster/curse/phenomenon "
+        "(pure Sinhala script, NO English words, NO emojis, max 36 characters, NEVER generic filler).\n"
         "3. 'description' MUST be a 3-4 line engaging Sinhala description based on the video + 8 hashtags (#DarkFilesLK #SCPSinhala ...).\n"
         '4. Return ONLY valid JSON: {"title": "...", "thumb_hook": "...", "description": "...", "tags": [...]}'
     )
     user_msg = f"Original English SCP title: {orig_title}"
     if story_context:
-        user_msg += f"\n\nVideo Story Summary:\n{story_context[:1500]}"
+        user_msg += f"\n\nVideo Story Summary:\n{story_context[:2000]}"
 
     try:
-        raw = ai_generate(sys_prompt, user_msg, max_tokens=700)
+        raw = ai_generate(sys_prompt, user_msg, max_tokens=1500)
         m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
         parsed = json.loads(m.group(0) if m else raw)
         raw_title = re.sub(r"^[\W_]+", "", _sanitize_youtube_text(parsed.get("title") or "", 95)).strip()
@@ -1940,9 +1998,13 @@ def generate_youtube_metadata(orig_title, story_context=""):
         yt_title = raw_title if _has_sinhala(raw_title) else fallback_title
         if scp_tag not in yt_title and len(yt_title) + len(scp_tag) + 3 <= 98:
             yt_title = f"{yt_title} | {scp_tag}"
-        thumb_hook = dedicated_hook or (raw_hook if _has_sinhala(raw_hook) else yt_title.split("|")[0].strip())
-        if not _has_sinhala(thumb_hook):
-            thumb_hook = fallback_hook
+        if dedicated_hook and not _is_generic_hook(dedicated_hook):
+            thumb_hook = dedicated_hook
+        elif raw_hook and not _is_generic_hook(raw_hook):
+            thumb_hook = raw_hook
+        else:
+            title_part = _clean_thumb_caption(yt_title.split("|")[0].strip())
+            thumb_hook = " ".join(title_part.split()[:5]) if _has_sinhala(title_part) else fallback_hook
         print(f"Generated Sinhala Title: {yt_title}")
         print(f"Final Thumbnail Hook: {thumb_hook}")
         return yt_title, yt_desc, (yt_tags or fallback_tags), thumb_hook
@@ -2241,79 +2303,116 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story", enable_review=True
 # ==================================================================
 # High-CTR Full-Bleed Thumbnail Engine (Cloudflare FLUX + Pillow)
 # ==================================================================
-def generate_cf_horror_bg(orig_title, out_path):
+def generate_cf_horror_bg(orig_title, out_path, story_context="", thumb_hook=""):
     """
-    Generate a high-CTR, full-bleed 1280x720 horror thumbnail background via Cloudflare Workers AI
-    (@cf/black-forest-labs/flux-1-schnell): bright dramatic focal subject/face on the RIGHT side
-    and clean dark negative space on the LEFT side for huge Sinhala typography.
+    Generate a 100% VIDEO-SPECIFIC, high-CTR 16:9 horror thumbnail artwork via Cloudflare Workers AI
+    (@cf/black-forest-labs/flux-1-schnell):
+    - Uses Gemini to read THIS video's exact title & story and design a vivid visual scene depicting
+      the ACTUAL SCP creature, curse, infection, or object (never a generic random skull!).
+    - Uses strict rule-of-thirds right-side framing with dark empty negative space on the left half
+      and native 16:9 dimensions (1024x576) so the subject is never awkwardly center-cropped.
     """
     if not (CF_ACCOUNT_ID and CF_API_TOKEN):
         return False
 
-    img_prompt = (
-        f"High-CTR cinematic YouTube horror thumbnail artwork inspired by {orig_title}, "
-        "terrifying detailed close-up monster face with bright glowing eyes positioned on the RIGHT half of the frame, "
-        "vivid crimson red and bright icy cyan rim lighting, high contrast bright highlights so it pops on mobile screens, "
-        "clean dark shadowy negative space on the LEFT side for text, 16:9 widescreen, "
-        "strictly no text, no letters, no logos, no watermarks"
-    )
-    try:
-        ai_p = ai_generate(
-            "Write a single vivid English image-generation prompt (under 55 words) for a high-CTR YouTube horror thumbnail "
-            "inspired by the given SCP/mystery video title. "
-            "Place a terrifying, brightly lit, ultra-detailed close-up subject or creature face with glowing eyes on the RIGHT side of the frame, "
-            "with vivid high-contrast red/cyan or amber rim lighting and clean dark empty space on the LEFT side for text. "
-            "Never make it a muddy dark silhouette. "
-            "MUST end with: '16:9 widescreen, no text, no letters, no watermarks'. Output ONLY the prompt.",
-            f"Video title: {orig_title}",
-            max_tokens=160,
-        )
-        if ai_p and len(ai_p) > 20:
-            img_prompt = ai_p.strip()
-    except Exception:
-        pass
+    clean_title = re.sub(r"\s+", " ", (orig_title or "SCP Horror Mystery")).strip()
+    story_snip = (story_context or "").strip()[:2000]
 
-    print("Generating high-CTR AI horror thumbnail artwork via Cloudflare Workers AI (flux-1-schnell)...")
+    # Story-aware default fallback (uses the exact video title, never a generic robot skull)
+    img_prompt = (
+        f"Ultra-detailed photorealistic cinematic horror movie poster scene depicting '{clean_title}', "
+        "rule-of-thirds composition with the main terrifying horror subject framed strictly on the RIGHT third of the frame, "
+        "dramatic glowing crimson and icy cyan rim lighting, eerie fog and deep pitch-black empty negative space filling the LEFT half for text, "
+        "hyper-detailed, high contrast, 16:9 widescreen, strictly no text, no letters, no logos, no watermarks"
+    )
+
+    art_director_sys = (
+        "You are an elite YouTube Horror Thumbnail Art Director (like Dr. Bob / MrBeast Horror / Dark Files).\n"
+        "Read the SCP video title and Sinhala story summary below, identify the EXACT unique monster, anomaly, "
+        "infection, cursed object, or terrifying scene in THIS specific video, and write ONE vivid English prompt "
+        "for FLUX image generation (45 to 70 words).\n\n"
+        "CRITICAL RULES:\n"
+        "1. Depict the ACTUAL subject of THIS story (e.g., if it is a fungal infection -> glowing bioluminescent parasitic fungi "
+        "and creeping spores spreading over a terrified hazmat-suited researcher; if it is a cursed fridge -> glowing blood-stained "
+        "vintage refrigerator door creaking open in a dark room; if it is a sea monster -> giant deep-sea leviathan emerging from dark abyss). "
+        "NEVER default to a generic metal robot or generic skull unless the story is literally about one!\n"
+        "2. COMPOSITION IS MANDATORY: Frame the main glowing, high-contrast horror subject on the RIGHT third of the widescreen frame "
+        "(medium shot, full head/object clearly visible, not cropped off), and keep the entire LEFT half as deep dark misty empty negative space for text.\n"
+        "3. Use dramatic vivid rim lighting (crimson red, toxic green, electric cyan, or eerie amber depending on the story) so it pops on mobile screens.\n"
+        "4. MUST end with: '16:9 widescreen, cinematic horror lighting, strictly no text, no letters, no watermarks'.\n"
+        "5. Output ONLY the English image prompt, nothing else."
+    )
+    art_user = f"Video Title: {clean_title}\n"
+    if thumb_hook:
+        art_user += f"Thumbnail Hook Theme: {thumb_hook}\n"
+    if story_snip:
+        art_user += f"Story Summary (read carefully to visualize the exact horror subject):\n{story_snip}\n"
+    art_user += "\nWrite ONLY the 100% story-specific English FLUX thumbnail prompt:"
+
+    try:
+        if GEMINI_API_KEYS:
+            ai_p = gemini_generate(art_director_sys, art_user, max_tokens=1024, temperature=0.8)
+        else:
+            ai_p = ai_generate(art_director_sys, art_user, max_tokens=1024)
+        ai_p = (ai_p or "").strip().strip("\"'`")
+        if ai_p and len(ai_p) > 30:
+            if "no text" not in ai_p.lower():
+                ai_p += ", 16:9 widescreen, strictly no text, no letters, no watermarks"
+            img_prompt = ai_p
+            print(f"Story-Specific Thumbnail Visual Prompt: {img_prompt[:180]}...")
+    except Exception as e:
+        print(f"Thumbnail visual prompt AI note ({str(e)[:120]}), using title-based prompt.")
+
+    print("Generating story-specific AI horror thumbnail via Cloudflare Workers AI (flux-1-schnell)...")
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{CF_IMAGE_MODEL}"
     headers = {
         "Authorization": f"Bearer {CF_API_TOKEN}",
         "Content-Type": "application/json",
     }
-    try:
-        r = requests.post(url, headers=headers, json={"prompt": img_prompt[:1800], "steps": 6}, timeout=90)
-        if r.status_code != 200:
-            print(f"Cloudflare AI HTTP {r.status_code}: {r.text[:160]}")
-            return False
-        ctype = (r.headers.get("content-type") or "").lower()
-        if "application/json" in ctype:
-            b64_img = ((r.json().get("result") or {}).get("image")) or ""
-            if not b64_img:
-                return False
-            img_bytes = base64.b64decode(b64_img)
-        else:
-            img_bytes = r.content
 
-        tmp_raw = out_path + "_cf.png"
-        with open(tmp_raw, "wb") as f:
-            f.write(img_bytes)
+    # Try native 16:9 (1024x576, multiples of 64) at max quality steps=8 first; fallback to default payload if rejected
+    payload_options = [
+        {"prompt": img_prompt[:1800], "steps": 8, "width": 1024, "height": 576},
+        {"prompt": img_prompt[:1800], "steps": 8},
+    ]
+
+    for payload in payload_options:
         try:
-            im = Image.open(tmp_raw).convert("RGB")
-            tw, th = 1280, 720
-            scale = max(tw / im.width, th / im.height)
-            nw, nh = int(round(im.width * scale)), int(round(im.height * scale))
-            im = im.resize((nw, nh), Image.LANCZOS)
-            left = (nw - tw) // 2
-            top = (nh - th) // 2
-            im = im.crop((left, top, left + tw, top + th))
-            im.save(out_path, "JPEG", quality=94)
-            print("Cloudflare AI horror background generated!")
-            return True
-        finally:
-            if os.path.exists(tmp_raw):
-                os.remove(tmp_raw)
-    except Exception as e:
-        print(f"Cloudflare AI thumbnail warning ({str(e)[:120]}), falling back to video frame...")
-        return False
+            r = requests.post(url, headers=headers, json=payload, timeout=90)
+            if r.status_code != 200:
+                print(f"Cloudflare AI HTTP {r.status_code} (payload keys={list(payload.keys())}): {r.text[:140]}")
+                continue
+            ctype = (r.headers.get("content-type") or "").lower()
+            if "application/json" in ctype:
+                b64_img = ((r.json().get("result") or {}).get("image")) or ""
+                if not b64_img:
+                    continue
+                img_bytes = base64.b64decode(b64_img)
+            else:
+                img_bytes = r.content
+
+            tmp_raw = out_path + "_cf.png"
+            with open(tmp_raw, "wb") as f:
+                f.write(img_bytes)
+            try:
+                im = Image.open(tmp_raw).convert("RGB")
+                tw, th = 1280, 720
+                scale = max(tw / im.width, th / im.height)
+                nw, nh = int(round(im.width * scale)), int(round(im.height * scale))
+                im = im.resize((nw, nh), Image.LANCZOS)
+                left = (nw - tw) // 2
+                top = (nh - th) // 2
+                im = im.crop((left, top, left + tw, top + th))
+                im.save(out_path, "JPEG", quality=94)
+                print(f"Cloudflare AI story-specific horror background generated ({im.width}x{im.height})!")
+                return True
+            finally:
+                if os.path.exists(tmp_raw):
+                    os.remove(tmp_raw)
+        except Exception as e:
+            print(f"Cloudflare AI thumbnail warning ({str(e)[:120]}), retrying/falling back...")
+
+    return False
 
 
 def _split_balanced_two_lines(draw, text, si_font, en_font):
@@ -2332,6 +2431,31 @@ def _split_balanced_two_lines(draw, text, si_font, en_font):
             best_score = score
             best_pair = [l1, l2]
     return best_pair or [text.strip()]
+
+
+def _split_balanced_three_lines(draw, text, si_font, en_font):
+    words = (text or "").split()
+    if len(words) <= 2:
+        return _split_balanced_two_lines(draw, text, si_font, en_font)
+    best_triple = None
+    best_score = float("inf")
+    for i in range(1, len(words) - 1):
+        for j in range(i + 1, len(words)):
+            l1 = " ".join(words[:i])
+            l2 = " ".join(words[i:j])
+            l3 = " ".join(words[j:])
+            ws = [
+                _measure_mixed_width(draw, l1, si_font, en_font),
+                _measure_mixed_width(draw, l2, si_font, en_font),
+                _measure_mixed_width(draw, l3, si_font, en_font),
+            ]
+            # Penalize tiny 1-word orphans slightly so lines stay visually balanced
+            orphan_pen = 65 if (len(l3.split()) == 1 and len(words) >= 5) else 0
+            score = max(ws) + (max(ws) - min(ws)) * 0.45 + orphan_pen
+            if score < best_score:
+                best_score = score
+                best_triple = [l1, l2, l3]
+    return best_triple or _split_balanced_two_lines(draw, text, si_font, en_font)
 
 
 def _fit_balanced_thumb_lines(draw, text, si_path, en_path, max_width, start_size=56, min_size=34):
@@ -2398,17 +2522,21 @@ def _extract_scp_code(orig_title, yt_title):
 def make_thumb(video, thumb_path, title="භයානක අභිරහස් කතාව", orig_title=None, thumb_hook=None, story_context=""):
     """
     Generate a High-CTR (6-10%+) Full-Bleed 1280x720 Sri Lankan Horror YouTube Thumbnail:
-    - 100% full-bleed cinematic artwork (ZERO black top bar chopping off the subject!)
+    - 100% story-specific full-bleed cinematic artwork (depicts THIS video's actual SCP/horror subject!)
     - Smooth left-side dark gradient scrim so the subject on the right stays vivid & bright
-    - Compact, sleek crimson 'SCP-XXXX' pill badge at top-left (no giant distracting circle)
-    - HUGE, bold 2-5 word Sinhala hook on the left (54-88px, white + electric yellow, thick black stroke)
-    - ZERO cluttered English subtitles or redundant bottom bars
+    - Compact, sleek crimson 'SCP-XXXX' pill badge at top-left
+    - HUGE, visually balanced 2-3 line Sinhala hook on the left (white + electric yellow punchline, 6px stroke)
+    - ZERO generic repeated captions, ZERO top black bar, ZERO bottom clutter bar
     """
     w, h = 1280, 720
     raw_bg = thumb_path + "_raw_bg.jpg"
 
-    art_seed = f"{orig_title or title} - {story_context[:260]}" if story_context else (orig_title or title)
-    got_cf_bg = generate_cf_horror_bg(art_seed, raw_bg)
+    got_cf_bg = generate_cf_horror_bg(
+        orig_title or title,
+        raw_bg,
+        story_context=story_context,
+        thumb_hook=thumb_hook or "",
+    )
 
     if not got_cf_bg:
         dur = media_duration(video)
@@ -2486,36 +2614,29 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         )
         d.text((bx + 23, by + 8), badge_str, font=badge_font, fill=(255, 255, 255, 255))
 
-        # 4. HUGE High-Contrast 2-5 Word Sinhala Hook on Left (max mobile legibility!)
+        # 4. HUGE Visually Balanced 2-3 Line Sinhala Hook on Left (zero awkward 1-word orphan!)
         clean_si = _clean_thumb_caption(re.sub(r"#\S+", "", (thumb_hook or title or "")).split("|")[0])
         if not clean_si:
-            clean_si = "මේක දැක්කොත් ඉවරයි!"
+            clean_si = f"{scp_top}-{scp_num} රහස හෙළිවුණා!"
 
         text_x = 46
         text_max_w = 640
         best_lines = None
         best_si_f = best_en_f = ImageFont.load_default()
         best_sz = 64
-        words = clean_si.split()
-        for sz in range(88, 52, -4):
+        for sz in range(88, 50, -4):
             try:
                 si_f = ImageFont.truetype(si_path, sz)
                 en_f = ImageFont.truetype(en_path, max(36, sz - 4))
             except Exception:
                 break
-            wrapped = []
-            cur = ""
-            for wd_tok in words:
-                cand = f"{cur} {wd_tok}".strip()
-                if cur and _measure_mixed_width(d, cand, si_f, en_f) > text_max_w:
-                    wrapped.append(cur)
-                    cur = wd_tok
-                else:
-                    cur = cand
-            if cur:
-                wrapped.append(cur)
-            if len(wrapped) <= 3 and all(_measure_mixed_width(d, ln, si_f, en_f) <= text_max_w for ln in wrapped):
-                best_lines, best_si_f, best_en_f, best_sz = wrapped, si_f, en_f, sz
+            pair = _split_balanced_two_lines(d, clean_si, si_f, en_f)
+            if len(pair) <= 2 and all(_measure_mixed_width(d, ln, si_f, en_f) <= text_max_w for ln in pair):
+                best_lines, best_si_f, best_en_f, best_sz = pair, si_f, en_f, sz
+                break
+            triple = _split_balanced_three_lines(d, clean_si, si_f, en_f)
+            if len(triple) <= 3 and all(_measure_mixed_width(d, ln, si_f, en_f) <= text_max_w for ln in triple):
+                best_lines, best_si_f, best_en_f, best_sz = triple, si_f, en_f, sz
                 break
 
         if not best_lines:
