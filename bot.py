@@ -13,7 +13,7 @@ import tempfile
 import subprocess
 import xml.etree.ElementTree as ET
 import requests
-from PIL import Image, ImageDraw, ImageFont, ImageEnhance
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 
 # Ensure live unbuffered logs on GitHub Actions
 if hasattr(sys.stdout, "reconfigure"):
@@ -87,23 +87,15 @@ except ImportError:
 YOUTUBE_CHANNEL_URL = os.getenv("YOUTUBE_CHANNEL_URL", "https://www.youtube.com/@Dr_Bob").strip()
 CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
 CUSTOM_VIDEO_URL = os.getenv("CUSTOM_VIDEO_URL", "").strip()
-
-MIN_VIDEO_DURATION = int(os.getenv("MIN_VIDEO_DURATION", "120"))     # Skip Shorts (< 2 min)
-MAX_VIDEO_DURATION = int(os.getenv("MAX_VIDEO_DURATION", "1800"))    # Strictly under 30 min (< 1800s)
+MIN_VIDEO_DURATION = int(os.getenv("MIN_VIDEO_DURATION", "120"))   # Skip Shorts (< 2 min)
+MAX_VIDEO_DURATION = int(os.getenv("MAX_VIDEO_DURATION", "1800"))  # Strictly under 30 min (< 1800s)
 CHANNEL_SCAN_LIMIT = int(os.getenv("CHANNEL_SCAN_LIMIT", "200"))
 
 # Time-Frame Splitting & Natural Speed-Sync Settings (<= 15 frames, 0.80x - 2.00x)
 MAX_TIME_FRAMES = max(1, min(15, int(os.getenv("MAX_TIME_FRAMES", "15"))))
-TARGET_FRAME_SEC = float(os.getenv("TARGET_FRAME_SEC", "85.0"))      # ~60-90s per frame, capped at <= 15 frames
-MIN_VIDEO_SPEED = float(os.getenv("MIN_VIDEO_SPEED", "0.80"))        # Natural slowdown floor
-MAX_VIDEO_SPEED = float(os.getenv("MAX_VIDEO_SPEED", "2.00"))        # Natural speedup ceiling
-
-# High-Retention Cold-Open Hook & Full-Story Continuity Audit Settings
-ENABLE_COLD_OPEN_HOOK = os.getenv("ENABLE_COLD_OPEN_HOOK", "true").lower() == "true"
-ENABLE_HOOK_OVERLAY = os.getenv("ENABLE_HOOK_OVERLAY", "true").lower() == "true"
-ADD_HOOK_SFX = os.getenv("ADD_HOOK_SFX", "true").lower() == "true"
-HOOK_TARGET_WORDS = int(os.getenv("HOOK_TARGET_WORDS", "38"))        # ~14-18s punchy cold-open narration
-ENABLE_FULL_STORY_AUDIT = os.getenv("ENABLE_FULL_STORY_AUDIT", "true").lower() == "true"
+TARGET_FRAME_SEC = float(os.getenv("TARGET_FRAME_SEC", "85.0"))  # ~60-90s per frame, capped at <= 15 frames
+MIN_VIDEO_SPEED = float(os.getenv("MIN_VIDEO_SPEED", "0.80"))    # Natural slowdown floor
+MAX_VIDEO_SPEED = float(os.getenv("MAX_VIDEO_SPEED", "2.00"))    # Natural speedup ceiling
 
 GEMINI_API_KEYS = [
     k.strip()
@@ -135,11 +127,7 @@ GEMINI_TTS_STYLE = os.getenv(
     "GEMINI_TTS_STYLE",
     "Clear, deep, calm, suspenseful Sinhala male horror storyteller with crystal-clear pronunciation and smooth natural human pacing",
 ).strip()
-GEMINI_HOOK_TTS_STYLE = os.getenv(
-    "GEMINI_HOOK_TTS_STYLE",
-    "Intense, gripping, dramatic, hushed-to-urgent Sinhala male thriller narrator delivering a chilling movie-trailer opening hook with sharp clarity and zero dead air",
-).strip()
-TTS_ENGINE = os.getenv("TTS_ENGINE", "gemini").strip().lower()      # "gemini" (primary + edge fallback) or "edge"
+TTS_ENGINE = os.getenv("TTS_ENGINE", "gemini").strip().lower()  # "gemini" (primary + edge fallback) or "edge"
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 RAPIDAPI_KEY = os.getenv("RAPIDAPI_KEY", "").strip()
@@ -152,14 +140,13 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_SESSION_STRING = os.getenv("TELEGRAM_SESSION_STRING", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
-# PublishQ Settings (1-Key YouTube Auto-Upload — Free Plan: 15 uploads/month, up to 4 GB)
-_RAW_PQ_KEY = os.getenv("PUBLISHQ_API_KEY", "").strip()
-PUBLISHQ_API_KEY = (
-    "pq_live_" + _RAW_PQ_KEY[8:] if _RAW_PQ_KEY.lower().startswith("pq_live_") else _RAW_PQ_KEY
-)
-PUBLISHQ_ACCOUNT_ID = os.getenv("PUBLISHQ_ACCOUNT_ID", "").strip()  # Optional: auto-detects connected YouTube channel
+# Interactive Telegram Script Review & Edit Settings
+TELEGRAM_SCRIPT_REVIEW = os.getenv("TELEGRAM_SCRIPT_REVIEW", "true").lower() == "true"
+TELEGRAM_REVIEW_TIMEOUT_SEC = int(os.getenv("TELEGRAM_REVIEW_TIMEOUT_SEC", "0"))  # 0 = wait until reply arrives
+TELEGRAM_REVIEW_POLL_SEC = max(2, int(os.getenv("TELEGRAM_REVIEW_POLL_SEC", "5")))
+TELEGRAM_REVIEW_ON_TIMEOUT = os.getenv("TELEGRAM_REVIEW_ON_TIMEOUT", "proceed").strip().lower()  # "proceed" or "abort"
 
-# YouTube Data API v3 Settings (Optional Direct Long Video Upload)
+# YouTube Data API v3 Settings (Direct Long Video Upload)
 YT_CLIENT_ID = os.getenv("YT_CLIENT_ID", "").strip()
 YT_CLIENT_SECRET = os.getenv("YT_CLIENT_SECRET", "").strip()
 YT_REFRESH_TOKEN = os.getenv("YT_REFRESH_TOKEN", "").strip()
@@ -337,7 +324,6 @@ def ensure_cloud_bypass_env():
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-
         with open(prof_conf, "r", encoding="utf-8") as f:
             conf_text = f.read()
         if "[Socks5]" not in conf_text:
@@ -350,7 +336,6 @@ def ensure_cloud_bypass_env():
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-
         for _ in range(10):
             time.sleep(0.5)
             if _is_port_open("127.0.0.1", 1080):
@@ -385,7 +370,11 @@ def http_get(url, params=None, headers=None, timeout=25, use_proxy=False):
 def run(cmd, timeout=1800):
     try:
         subprocess.run(
-            cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=timeout
+            cmd,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
         )
     except subprocess.CalledProcessError as e:
         err = (e.stderr or b"").decode("utf-8", "ignore")[-1000:]
@@ -412,10 +401,8 @@ def silent_audio(path, seconds=0.4):
     sec = max(float(seconds), 0.1)
     run(
         [
-            "ffmpeg", "-y", "-f", "lavfi",
-            "-i", f"anullsrc=r=44100:cl=stereo:d={sec:.2f}",
-            "-c:a", "libmp3lame", "-b:a", "128k",
-            path,
+            "ffmpeg", "-y", "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=stereo:d={sec:.2f}",
+            "-c:a", "libmp3lame", "-b:a", "128k", path,
         ],
         timeout=60,
     )
@@ -497,21 +484,20 @@ def get_popular_long_videos_from_channel():
             }
             if _TEMP_COOKIE_PATH and os.path.exists(_TEMP_COOKIE_PATH):
                 ydl_opts["cookiefile"] = _TEMP_COOKIE_PATH
-
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(videos_url, download=False)
-                for entry in (info or {}).get("entries") or []:
-                    if not entry:
-                        continue
-                    vid = entry.get("id")
-                    dur = entry.get("duration")
-                    views = int(entry.get("view_count") or 0)
-                    title = entry.get("title") or ""
-                    if not vid or len(vid) != 11 or dur is None:
-                        continue
-                    if dur < MIN_VIDEO_DURATION or dur >= MAX_VIDEO_DURATION:
-                        continue
-                    candidates.append({"id": vid, "views": views, "duration": dur, "title": title})
+            for entry in (info or {}).get("entries") or []:
+                if not entry:
+                    continue
+                vid = entry.get("id")
+                dur = entry.get("duration")
+                views = int(entry.get("view_count") or 0)
+                title = entry.get("title") or ""
+                if not vid or len(vid) != 11 or dur is None:
+                    continue
+                if dur < MIN_VIDEO_DURATION or dur >= MAX_VIDEO_DURATION:
+                    continue
+                candidates.append({"id": vid, "views": views, "duration": dur, "title": title})
 
             if candidates:
                 candidates.sort(key=lambda x: x["views"], reverse=True)
@@ -530,7 +516,10 @@ def get_popular_long_videos_from_channel():
             url = f"https://{RAPIDAPI_HOST}/channel/videos"
             headers = {"x-rapidapi-key": RAPIDAPI_KEY, "x-rapidapi-host": RAPIDAPI_HOST}
             r = requests.get(
-                url, headers=headers, params={"channel_id": cid, "sort_by": "popular"}, timeout=30
+                url,
+                headers=headers,
+                params={"channel_id": cid, "sort_by": "popular"},
+                timeout=30,
             )
             if r.status_code == 200:
                 vids = []
@@ -687,7 +676,10 @@ def download_via_rapidapi(vid, dest):
     for ep in ("/video/data", "/video/details"):
         try:
             r = requests.get(
-                f"https://{RAPIDAPI_HOST}{ep}", headers=headers, params={"video_id": vid}, timeout=20
+                f"https://{RAPIDAPI_HOST}{ep}",
+                headers=headers,
+                params={"video_id": vid},
+                timeout=20,
             )
             if r.status_code != 200:
                 continue
@@ -806,9 +798,9 @@ def download_video(vid, dest):
                         output_path=os.path.dirname(os.path.abspath(dest)),
                         filename=os.path.basename(dest),
                     )
-                    if is_valid_video(dest):
-                        print(f"pytubefix success ({client})!")
-                        return yt.title or title
+                if is_valid_video(dest):
+                    print(f"pytubefix success ({client})!")
+                    return yt.title or title
             except Exception as e:
                 print(f"pytubefix ({client}) failed: {str(e)[:120]}")
     except ImportError:
@@ -932,6 +924,7 @@ def transcribe_long_audio_groq(video_path, wd):
     total_dur = media_duration(video_path)
     if total_dur <= 0:
         return []
+
     chunk_sec = 540
     all_segments = []
     num_chunks = max(1, math.ceil(total_dur / chunk_sec))
@@ -945,9 +938,8 @@ def transcribe_long_audio_groq(video_path, wd):
             run(
                 [
                     "ffmpeg", "-y", "-ss", f"{offset:.2f}", "-t", f"{chunk_sec:.2f}",
-                    "-i", video_path, "-vn", "-map", "0:a:0",
-                    "-ac", "1", "-ar", "16000", "-b:a", "48k",
-                    part_mp3,
+                    "-i", video_path, "-vn", "-map", "0:a:0", "-ac", "1", "-ar", "16000",
+                    "-b:a", "48k", part_mp3,
                 ],
                 timeout=180,
             )
@@ -964,19 +956,20 @@ def transcribe_long_audio_groq(video_path, wd):
                     },
                     timeout=180,
                 )
-                res.raise_for_status()
-                for seg in res.json().get("segments", []):
-                    txt = (seg.get("text") or "").strip()
-                    if txt:
-                        all_segments.append(
-                            {
-                                "start": float(seg.get("start", 0.0)) + offset,
-                                "end": float(seg.get("end", 0.0)) + offset,
-                                "text": txt,
-                            }
-                        )
+            res.raise_for_status()
+            for seg in res.json().get("segments", []):
+                txt = (seg.get("text") or "").strip()
+                if txt:
+                    all_segments.append(
+                        {
+                            "start": float(seg.get("start", 0.0)) + offset,
+                            "end": float(seg.get("end", 0.0)) + offset,
+                            "text": txt,
+                        }
+                    )
         except Exception as e:
             print(f"Groq Whisper chunk {idx + 1}/{num_chunks} warning: {str(e)[:140]}")
+
     return all_segments
 
 
@@ -989,6 +982,7 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=4096):
         raise Exception("GEMINI_API_KEY is not set.")
     last_err = None
     num_keys = len(GEMINI_API_KEYS)
+
     for model in GEMINI_MODELS:
         for attempt in range(num_keys):
             key = GEMINI_API_KEYS[(_GEMINI_KEY_IDX + attempt) % num_keys]
@@ -1003,7 +997,7 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=4096):
                 "generationConfig": {"maxOutputTokens": max_tokens},
             }
             try:
-                r = requests.post(endpoint, headers=headers, json=payload, timeout=75)
+                r = requests.post(endpoint, headers=headers, json=payload, timeout=55)
                 if r.status_code == 429:
                     last_err = f"{model} rate-limited (429)"
                     _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
@@ -1019,7 +1013,7 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=4096):
                     text = "".join(p.get("text", "") for p in parts).strip()
                     if text:
                         _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
-                        print(f"  [AI Engine: Gemini {model}]")
+                        print(f" [AI Engine: Gemini {model}]")
                         return text
             except Exception as e:
                 last_err = str(e)
@@ -1054,7 +1048,7 @@ def groq_chat(system_prompt, user_prompt, max_tokens=3000):
             content = (r.json()["choices"][0]["message"].get("content") or "").strip()
             content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
             if content:
-                print(f"  [AI Fallback: Groq {model_name} — check GEMINI_API_KEY for best Sinhala!]")
+                print(f" [AI Fallback: Groq {model_name} — check GEMINI_API_KEY for best Sinhala!]")
                 return content
         except Exception as e:
             last_err = str(e)
@@ -1076,16 +1070,8 @@ def ai_generate(system_prompt, user_prompt, max_tokens=4096):
 # Phonetic Sinhala Pronunciation Cleaner (Zero Mangled English!)
 # ==================================================================
 _SINHALA_DIGIT_MAP = {
-    "0": "බිංදුව",
-    "1": "එක",
-    "2": "දෙක",
-    "3": "තුන",
-    "4": "හතර",
-    "5": "පහ",
-    "6": "හය",
-    "7": "හත",
-    "8": "අට",
-    "9": "නවය",
+    "0": "බිංදුව", "1": "එක", "2": "දෙක", "3": "තුන", "4": "හතර",
+    "5": "පහ", "6": "හය", "7": "හත", "8": "අට", "9": "නවය",
 }
 
 _COMMON_PHONETIC_TERMS = [
@@ -1123,7 +1109,7 @@ def sinhala_phonetic_cleanup(text):
     t = re.sub(r"\[[^\]]*\]", "", text or "")
     t = re.sub(r"\([^)]*\)", "", t)
     t = re.sub(r"[*_#`~<>|\"“”‘’]", "", t)
-    t = re.sub(r"^(?:Part|Chapter|Frame|Scene|කොටස)\s*\d+[:.\-\s]*", "", t, flags=re.IGNORECASE | re.MULTILINE)
+    t = re.sub(r"^(?:Part|Chapter|කොටස)\s*\d+[:.\-\s]*", "", t, flags=re.IGNORECASE | re.MULTILINE)
     for pattern, repl in _COMMON_PHONETIC_TERMS:
         t = re.sub(pattern, repl, t, flags=re.IGNORECASE)
     t = re.sub(r"\s*[—–\-]+\s*", ", ", t)
@@ -1134,57 +1120,24 @@ def sinhala_phonetic_cleanup(text):
 
 
 # ==================================================================
-# Smart Sentence-Boundary Splitting + Global Story Bible + Full-Story Continuity Audit
+# Continuous Natural Sinhala Storytelling + Proofreading Engine
 # ==================================================================
 def group_segments_into_chapters(segments, total_video_sec, max_frames=None, target_frame_sec=None):
     """
-    Split the FULL video [0, total_video_sec] into N <= 15 contiguous, non-overlapping time frames.
-    Snaps each split boundary to the nearest natural sentence ending ('.', '?', '!') or speech pause
-    within +/- 12s so English sentences are NEVER chopped in half across frames.
+    Split the FULL video [0, total_video_sec] into N <= MAX_TIME_FRAMES contiguous,
+    non-overlapping time frames so BOTH the Sinhala voice narration AND the full video
+    are cut into the exact same number of parts, with zero skipped footage.
     """
     total_dur = max(float(total_video_sec), 1.0)
     max_f = max(1, min(15, int(max_frames if max_frames is not None else MAX_TIME_FRAMES)))
     t_sec = max(30.0, float(target_frame_sec if target_frame_sec is not None else TARGET_FRAME_SEC))
-
     num_frames = max(1, min(max_f, int(math.ceil(total_dur / t_sec))))
     span = total_dur / num_frames
 
-    clean_segs = sorted(
-        [s for s in (segments or []) if (s.get("text") or "").strip()],
-        key=lambda x: float(x.get("start", 0.0)),
-    )
-
-    # Compute smart cut points snapped to sentence boundaries
-    boundaries = [0.0]
-    for i in range(1, num_frames):
-        ideal_t = i * span
-        min_t = max(boundaries[-1] + 15.0, ideal_t - 12.0)
-        max_t = min(total_dur - 15.0, ideal_t + 12.0)
-        best_t = ideal_t
-        if clean_segs and min_t < max_t:
-            best_score = float("inf")
-            for idx_s, seg in enumerate(clean_segs):
-                seg_end = float(seg.get("end", seg.get("start", 0.0)))
-                if not (min_t <= seg_end <= max_t):
-                    continue
-                txt = seg["text"].strip()
-                dist = abs(seg_end - ideal_t)
-                ends_sentence = bool(re.search(r"[.!?\"']$", txt))
-                next_gap = 0.0
-                if idx_s + 1 < len(clean_segs):
-                    next_gap = max(0.0, float(clean_segs[idx_s + 1]["start"]) - seg_end)
-                # Strongly prefer clean sentence endings and natural speech pauses
-                score = dist - (8.0 if ends_sentence else 0.0) - min(next_gap * 3.0, 5.0)
-                if score < best_score:
-                    best_score = score
-                    best_t = seg_end
-        boundaries.append(best_t)
-    boundaries.append(total_dur)
-
     chapters = []
     for i in range(num_frames):
-        start_t = boundaries[i]
-        end_t = boundaries[i + 1]
+        start_t = i * span
+        end_t = total_dur if i == num_frames - 1 else (i + 1) * span
         chapters.append(
             {
                 "index": i,
@@ -1195,16 +1148,13 @@ def group_segments_into_chapters(segments, total_video_sec, max_frames=None, tar
             }
         )
 
-    for seg in clean_segs:
-        s_mid = (float(seg.get("start", 0.0)) + float(seg.get("end", seg.get("start", 0.0)))) / 2.0
-        placed = False
-        for ch in chapters:
-            if ch["start"] <= s_mid < ch["end"]:
-                ch["texts"].append(seg["text"].strip())
-                placed = True
-                break
-        if not placed:
-            chapters[-1]["texts"].append(seg["text"].strip())
+    for seg in segments or []:
+        s_start = float(seg.get("start", 0.0))
+        txt = (seg.get("text") or "").strip()
+        if not txt:
+            continue
+        idx = min(num_frames - 1, max(0, int(s_start // span)))
+        chapters[idx]["texts"].append(txt)
 
     return [
         {
@@ -1218,110 +1168,10 @@ def group_segments_into_chapters(segments, total_video_sec, max_frames=None, tar
     ]
 
 
-def _build_full_story_digest(chapters, max_chars=7500):
-    """Build a complete chronological digest across ALL chapters so AI sees the entire story arc."""
-    if not chapters:
-        return ""
-    n = len(chapters)
-    per_ch = max(280, max_chars // max(n, 1))
-    parts = []
-    for ch in chapters:
-        txt = (ch.get("text") or "").strip()
-        if txt:
-            parts.append(f"[Scene {ch['index'] + 1} | {int(ch['start'])}s-{int(ch['end'])}s] {txt[:per_ch]}")
-    return "\n".join(parts)[:max_chars]
-
-
-def build_story_bible(chapters, title):
-    """
-    PASS 0 (Global Context): Read the ENTIRE transcript before writing any scene and build a
-    compact Sinhala Story Bible (consistent SCP/character names, rules, and plot timeline)
-    so every scene understands the full story and never produces confusing or contradictory lines.
-    """
-    digest = _build_full_story_digest(chapters, max_chars=8000)
-    if not digest:
-        return ""
-
-    sys_prompt = (
-        "You are a Senior Sinhala Horror Story Editor preparing a Story Bible before writing a voiceover script.\n"
-        "Read the ENTIRE English video transcript below and output a concise, crystal-clear Sinhala Story Bible:\n"
-        "1. ප්‍රධාන සත්වයා / අභිරහස (SCP නම සිංහල උච්චාරණයෙන් — මුළු කතාවේම එකම නම භාවිතා කිරීමට).\n"
-        "2. ප්‍රධාන චරිත සහ ඔවුන්ගේ භූමිකාවන් (උදා: පර්යේෂකයා, ඩී ක්ලාස් සිරකරුවා — නම් සිංහලෙන්).\n"
-        "3. මෙම සත්වයාගේ / අභිරහසේ ඇත්තම නීති සහ හැකියාවන්.\n"
-        "4. මුල සිට අගටම සිදුවෙන කතාවේ ප්‍රධාන සිදුවීම් 5-7 ක අනුපිළිවෙළ.\n"
-        "Keep it under 280 words, clear and factual based strictly on the transcript."
-    )
-    user_prompt = f"Video Title: {title}\n\nFull Transcript Overview:\n{digest}"
-
-    try:
-        bible = ai_generate(sys_prompt, user_prompt, max_tokens=900)
-        if bible and len(bible.strip()) > 40:
-            print(f"Global Story Bible built ({len(bible.split())} words) — all frames now share full story context.")
-            return bible.strip()
-    except Exception as e:
-        print(f"Story Bible note ({str(e)[:120]}), continuing without Story Bible.")
-    return ""
-
-
-def generate_cold_open_hook(chapters, title, story_bible=""):
-    """
-    Generate an irresistible, video-specific 12-18 second Sinhala Cold-Open Hook +
-    a short 4-6 word on-screen Sinhala teaser banner so viewers stay glued from second 1.
-    Returns: (hook_narration_si, hook_banner_si)
-    """
-    fallback_narration = (
-        "ඔයාට හිතාගන්න පුළුවන්ද, ඇස් ඉස්සරහම වෙන දේ විශ්වාස කරන්නවත් බැරි තරම් භයානක රහසක් ගැන? "
-        "මේ සිදුවීම ආරම්භ වුණේ හරිම සාමාන්‍ය විදියට, හැබැයි අවසානයේ සිද්ධ වුණු දේ දැක්කම කාටවත් හිතාගන්න බැරි වුණා. "
-        "දැන් අපි මුල ඉඳන්ම බලමු ඇත්තටම එතන මොකද වුණේ කියලා."
-    )
-    fallback_banner = "අවසානය වෙනකම්ම බලන්න — භයානක සත්‍යය!"
-
-    digest = _build_full_story_digest(chapters, max_chars=3600)
-    sys_prompt = (
-        "ඔබ ශ්‍රී ලංකාවේ වැඩිම Audience Retention (මුල සිට අගටම බලන) Horror / SCP Mystery "
-        "YouTube නාලිකාවක (Dark Files LK) ප්‍රවීණ Scriptwriter කෙනෙකි.\n"
-        "වීඩියෝවේ පළමු තත්පර 12-18 (Cold-Open Hook) සඳහා ප්‍රේක්ෂකයාට වීඩියෝව Skip කරන්න හිතෙන්නේවත් නැති, "
-        "කුතුහලය උපරිමයෙන් අවුස්සන සිංහල ආරම්භක කොටසක් (hook_narration) සහ තිරයේ පෙන්වීමට කෙටි වාක්‍යයක් (hook_banner) ලියන්න.\n\n"
-        "අනිවාර්ය නීති:\n"
-        "1. 'අද අපි කතා කරන්න යන්නේ...', 'ආයුබෝවන්', 'වෙල්කම්' වගේ කම්මැලි සාමාන්‍ය ආරම්භ කිසිසේත්ම එපා!\n"
-        "2. කෙලින්ම කතාවේ භයානකම ප්‍රශ්නයකින්, අනතුරු ඇඟවීමකින්, හෝ කම්පනීය සිදුවීමකින් පටන් ගන්න "
-        "(උදා: 'ඔයා එක තත්පරයකට හරි මෙයා දිහා බැලුවොත්...').\n"
-        "3. කතාවේ අවසාන රහස (ending) එළි නොකර, අවසානය වෙනකම්ම බලන්න හිතෙන තියුණු කුතුහලයක් (Curiosity Gap) හදලා, "
-        "කෙලින්ම කතාවේ ආරම්භයට සම්බන්ධ කරන්න.\n"
-        f"4. 'hook_narration' වචන {max(28, HOOK_TARGET_WORDS - 6)} සිට {HOOK_TARGET_WORDS + 8} අතර (තත්පර 14-18 කට ගැළපෙන) "
-        "100% ස්වභාවික කථන සිංහලෙන් ලියන්න. ඉංග්‍රීසි අකුරු (A-Z), ඉලක්කම් (0-9), ඉමෝජි කිසිවක් එපා!\n"
-        "5. 'hook_banner' තිරයේ යටින් පෙන්වීමට වචන 4-6 ක තියුණු සිංහල වාක්‍යයක් පමණක් ලියන්න (උපරිම අකුරු 44, ඉමෝජි එපා).\n"
-        '6. Return ONLY valid JSON: {"hook_narration": "...", "hook_banner": "..."}'
-    )
-    user_prompt = f"Video Title: {title}\n"
-    if story_bible:
-        user_prompt += f"\nStory Bible:\n{story_bible}\n"
-    user_prompt += f"\nFull Story Transcript Highlights:\n{digest or title}\n\nWrite the gripping Sinhala Cold-Open Hook JSON:"
-
-    try:
-        raw = ai_generate(sys_prompt, user_prompt, max_tokens=700)
-        m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
-        parsed = json.loads(m.group(0) if m else raw)
-        nar = sinhala_phonetic_cleanup(parsed.get("hook_narration") or "")
-        ban = _clean_thumb_caption(parsed.get("hook_banner") or "")
-        if nar and re.search(r"[A-Za-z0-9]", nar):
-            nar = polish_sinhala_for_tts(nar)
-        if not (_has_sinhala(nar) and len(nar.split()) >= 15):
-            nar = fallback_narration
-        if not (_has_sinhala(ban) and len(ban.split()) >= 2):
-            ban = fallback_banner
-        if len(ban) > 52:
-            ban = " ".join(ban.split()[:6]).rstrip(",.;:-")
-        print(f"Cold-Open Hook ready ({len(nar.split())} words) | Banner: {ban}")
-        return nar, ban
-    except Exception as e:
-        print(f"Cold-Open Hook AI note ({str(e)[:120]}), using suspense fallback.")
-        return fallback_narration, fallback_banner
-
-
 def polish_sinhala_for_tts(raw_script):
     if not GEMINI_API_KEYS or not raw_script.strip():
         return sinhala_phonetic_cleanup(raw_script)
+
     editor_system = (
         "ඔබ ශ්‍රී ලංකාවේ ප්‍රවීණ සිංහල භාෂා සංස්කාරකවරයෙක් සහ හඬකැවීම් (Voiceover) පිටපත් සකසන්නෙකි.\n"
         "පහත සිංහල කතා පිටපත AI කටහඬකට ඉතාම පැහැදිලිව කියවීමට හැකි වන සේ සංස්කරණය කරන්න:\n"
@@ -1342,137 +1192,25 @@ def polish_sinhala_for_tts(raw_script):
     return sinhala_phonetic_cleanup(raw_script)
 
 
-def _parse_tagged_frames(raw_text, expected_indices):
-    """Extract [FRAME_k]...[/FRAME_k] blocks reliably from the full-story continuity editor."""
-    parsed = {}
-    for idx in expected_indices:
-        num = idx + 1
-        pat = rf"\[FRAME_{num}\](.*?)\[/FRAME_{num}\]"
-        m = re.search(pat, raw_text or "", flags=re.DOTALL | re.IGNORECASE)
-        if m:
-            txt = sinhala_phonetic_cleanup(m.group(1))
-            if _has_sinhala(txt):
-                parsed[idx] = txt
-    return parsed
-
-
-def audit_and_fix_full_story_continuity(story_chapters, chapters, title, story_bible="", cold_open_hook=""):
+def write_continuous_sinhala_story(chapters, title):
     """
-    PASS 2 (Full-Story Continuity & Sync Editor):
-    Reads the ENTIRE drafted Sinhala story across all frames together, detects any confusing,
-    awkwardly translated, contradictory, or out-of-sync parts, and rewrites them so:
-    - Every frame flows smoothly from the previous frame into the next with zero broken thoughts
-    - Character names, SCP names, pronouns, and plot logic are 100% consistent from start to finish
-    - Each frame stays strictly locked to its own video timeframe and target word count
-    - Zero English letters (A-Z) or digits (0-9) remain anywhere
-    """
-    if not ENABLE_FULL_STORY_AUDIT or not story_chapters:
-        return story_chapters
-    if not (GEMINI_API_KEYS or GROQ_API_KEY):
-        return story_chapters
-
-    n = len(story_chapters)
-    fixed = list(story_chapters)
-    print(f"Running Full-Story Continuity & Coherency Editor across all {n} frames...")
-
-    editor_system = (
-        "ඔබ ශ්‍රී ලංකාවේ අතිශය ප්‍රවීණ සිංහල චිත්‍රපට හා භයානක කතා ප්‍රධාන සංස්කාරකවරයෙකි (Chief Story Editor).\n"
-        "මෙම කතාව දර්ශන කොටස් (FRAMES) වෙන වෙනම ලියා ඇති නිසා, සමහර තැන්වල කතාවට ගැළපෙන්නේ නැති වාක්‍ය, "
-        "අමුතු පරිවර්තන, කැඩුණු සම්බන්ධතා (broken transitions), හෝ චරිත/නම් පැටලීම් තිබිය හැක.\n\n"
-        "ඔබේ කාර්යය:\n"
-        "1. සම්පූර්ණ කතාවම එක දිගට කියවා, අසන්නාට තේරෙන්නේ නැති, කතාවට ගැළපෙන්නේ නැති, හෝ අමුතු ඉංග්‍රීසි පරිවර්තන වගේ "
-        "ඇහෙන සෑම වාක්‍යයක්ම 100% පැහැදිලි, තර්කානුකූල, ස්වභාවික ශ්‍රී ලාංකික කථන සිංහලට සකස් කරන්න.\n"
-        "2. එක් Frame එකක් අවසන් වී ඊළඟ Frame එක පටන් ගන්නා තැන (Transition) කිසිම බාධාවක් හෝ නැවත කීමක් (repetition) නැතුව "
-        "එකම අඛණ්ඩ කතාවක් වගේ ගලාගෙන යන ලෙස සම්බන්ධ කරන්න.\n"
-        "3. සෑම Frame එකක්ම එහි දී ඇති වීඩියෝ දර්ශනයට (Scene Anchor) සහ ඉලක්කගත වචන ගණනට (target words ±20%) "
-        "හරියටම ගැළපෙන ලෙස තබාගන්න — එක් Frame එකක සිදුවීමක් වෙනත් Frame එකකට මාරු කරන්න එපා! (වීඩියෝ sync එක රැකගැනීමට මෙය අනිවාර්යයි).\n"
-        "4. මුළු කතාව පුරාම SCP නම, චරිත නම්, සහ සිදුවීම් තර්කය 100% එකම විදියට තබාගන්න.\n"
-        "5. ඉංග්‍රීසි අකුරු (A-Z), ඉලක්කම් (0-9), ඉමෝජි, හෝ වරහන් සටහන් කිසිවක් තියන්න එපා.\n"
-        "6. සෑම Frame එකක්ම අනිවාර්යයෙන්ම පහත ආකෘතියෙන්ම පමණක් ප්‍රතිදානය කරන්න:\n"
-        "[FRAME_1]\nසංස්කරණය කළ සිංහල පෙළ...\n[/FRAME_1]\n"
-        "[FRAME_2]\nසංස්කරණය කළ සිංහල පෙළ...\n[/FRAME_2]"
-    )
-
-    # Process in unified pass (<= 8 frames) or overlapping 7-frame windows (> 8 frames) so output never truncates
-    window_size = 8 if n <= 8 else 7
-    step = window_size if n <= 8 else (window_size - 1)
-
-    start_i = 0
-    while start_i < n:
-        end_i = min(n, start_i + window_size)
-        idxs = list(range(start_i, end_i))
-
-        blocks = []
-        for idx in idxs:
-            ch = chapters[idx]
-            target_w = max(25, int(ch["duration"] * WORDS_PER_SECOND))
-            en_anchor = (ch.get("text") or "")[:360].replace("\n", " ")
-            blocks.append(
-                f"[FRAME_{idx + 1}] (Target ~{target_w} Sinhala words | Video {int(ch['start'])}s-{int(ch['end'])}s | "
-                f"Scene Anchor: {en_anchor})\n{fixed[idx]}\n[/FRAME_{idx + 1}]"
-            )
-
-        ctx_header = f"Video Title: {title}\n"
-        if story_bible:
-            ctx_header += f"\nGlobal Story Bible:\n{story_bible}\n"
-        if start_i == 0 and cold_open_hook:
-            ctx_header += f"\nCold-Open Hook (plays right before FRAME_1 — do NOT repeat this inside FRAME_1):\n{cold_open_hook}\n"
-        elif start_i > 0:
-            prev_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", fixed[start_i - 1]) if s.strip()]
-            ctx_header += f"\nPrevious already-edited Frame {start_i} ended with:\n\"{' '.join(prev_sents[-2:])}\"\n"
-
-        user_prompt = (
-            f"{ctx_header}\n"
-            f"Read ALL frames below together, fix every confusing/mismatched/awkward part, smooth all transitions, "
-            f"and return ONLY the cleaned [FRAME_k]...[/FRAME_k] blocks for frames {idxs[0] + 1} to {idxs[-1] + 1}:\n\n"
-            + "\n\n".join(blocks)
-        )
-
-        try:
-            raw_edited = ai_generate(editor_system, user_prompt, max_tokens=8192)
-            parsed = _parse_tagged_frames(raw_edited, idxs)
-            applied_count = 0
-            for idx in idxs:
-                cand = parsed.get(idx, "")
-                orig_wc = max(len(fixed[idx].split()), 1)
-                cand_wc = len(cand.split())
-                # Accept edited frame only if it preserved story length (no accidental truncation)
-                if cand and cand_wc >= int(orig_wc * 0.58) and cand_wc <= int(orig_wc * 1.65):
-                    if re.search(r"[A-Za-z0-9]", cand):
-                        cand = polish_sinhala_for_tts(cand)
-                    fixed[idx] = cand
-                    applied_count += 1
-            print(f" - Continuity Editor polished {applied_count}/{len(idxs)} frames (Frames {idxs[0] + 1}-{idxs[-1] + 1}).")
-        except Exception as e:
-            print(f"Continuity Editor window ({idxs[0] + 1}-{idxs[-1] + 1}) note: {str(e)[:140]}")
-
-        if end_i >= n:
-            break
-        start_i += step
-        time.sleep(0.8)
-
-    return fixed
-
-
-def write_continuous_sinhala_story(chapters, title, cold_open_hook="", story_bible=""):
-    """
-    PASS 1: Write seamless, high-retention spoken Sinhala narration for each chronological time frame
-    with full awareness of the Global Story Bible, previous frame tail, and next frame preview.
+    Write seamless spoken Sinhala narration for each chronological time frame.
+    Each part strictly narrates ONLY the events in its own video timeframe [start, end],
+    continuing naturally from the previous part's last sentence so story flow and
+    speed-adjusted video stay 100% locked together.
     """
     system_prompt = (
         "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය යූටියුබ් භයානක හා අභිරහස් කතා (Horror / SCP Mystery) "
         "කියන දක්ෂ සිංහල කථිකයෙකි.\n\n"
         "ඉතා වැදගත් නීති:\n"
         "1. 100% නිවැරදි, පැහැදිලි, ස්වභාවික ශ්‍රී ලාංකික කථන සිංහල (Spoken Sinhala) භාවිතා කරන්න. "
-        "ඉංග්‍රීසි වාක්‍ය වචනෙන් වචනෙට පරිවර්තනය නොකර, ඇත්තම කතාව තේරුම් අරගෙන ලස්සනට සිංහලෙන් විස්තර කරන්න.\n"
+        "'වුණා', 'කළා', 'තිබුණා', 'හැබැයි ඊට පස්සේ...', 'ඇත්තටම එතන වුණේ...' ලෙස මිනිසෙක් කතාවක් කියන රටාවෙන් ලියන්න.\n"
         "2. මෙම කොටසේ ලබා දී ඇති ඉංග්‍රීසි පිටපතේ සිදුවීම් පමණක් අනුපිළිවෙළට විස්තර කරන්න — ඉදිරි සිදුවීම් හෝ වෙනත් කතා අනුමාන කර එකතු කරන්න එපා (වීඩියෝවේ පෙනෙන දර්ශන සමඟ හරියටම ගැළපීමට මෙය අත්‍යවශ්‍යයි).\n"
-        "3. Story Bible එකේ දී ඇති SCP නම, චරිත නම්, සහ නීති 100% නිවැරදිව භාවිතා කරන්න — කිසිවිටෙක චරිත හෝ සිදුවීම් පටලවා ගන්න එපා.\n"
-        "4. ප්‍රේක්ෂකයා දිගටම ඇද බැඳ තබාගැනීමට (High Retention), අවසාන දර්ශනය නොවන සෑම කොටසකම අවසාන වාක්‍යය ඊළඟ දර්ශනයට ස්වභාවිකව සම්බන්ධ වන සියුම් කුතුහලයකින් (Open Loop) අවසන් කරන්න.\n"
-        "5. ඉංග්‍රීසි අකුරු (A-Z) සහ ඉලක්කම් (0-9) කිසිසේත්ම භාවිතා කරන්න එපා! "
+        "3. ඉංග්‍රීසි අකුරු (A-Z) සහ ඉලක්කම් (0-9) කිසිසේත්ම භාවිතා කරන්න එපා! "
         "සෑම ඉංග්‍රීසි නමක්ම, SCP අංකයක්ම, සහ ඉලක්කමක්ම සිංහල උච්චාරණයෙන්ම ලියන්න.\n"
-        "6. ඉල්ලා ඇති වචන ගණනට (target words) ඉතා ආසන්නව ලියන්න — ඕනෑවට වඩා කෙටි හෝ දිග කරන්න එපා.\n"
-        "7. Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් ඉවත් කරන්න.\n"
-        "8. ඉමෝජි, තරු ලකුණු (*), මාතෘකා, හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා."
+        "4. ඉල්ලා ඇති වචන ගණනට (target words) ඉතා ආසන්නව ලියන්න — ඕනෑවට වඩා කෙටි හෝ දිග කරන්න එපා.\n"
+        "5. Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් ඉවත් කරන්න.\n"
+        "6. ඉමෝජි, තරු ලකුණු (*), මාතෘකා, හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා."
     )
 
     total_chapters = len(chapters)
@@ -1485,33 +1223,21 @@ def write_continuous_sinhala_story(chapters, title, cold_open_hook="", story_bib
         part_num = idx + 1
 
         if part_num == 1:
-            if cold_open_hook:
-                flow_note = (
-                    f"වීඩියෝවේ පළමු තත්පර 15 (Cold-Open Hook) දැනටමත් මෙසේ කියා අවසන් වී ඇත:\n"
-                    f"\"{cold_open_hook}\"\n"
-                    "එම Hook එක නැවත කියන්නේ හෝ 'අද අපි කතා කරන්නේ' කියන්නේ නැතුව, "
-                    "එතැනින්ම කෙලින්ම පළමු දර්ශනයේ සිදුවීම ඇතුළට ප්‍රේක්ෂකයා ඇදගෙන යන්න."
-                )
-            else:
-                flow_note = "මෙය කතාවේ ආරම්භක දර්ශනයයි. ප්‍රේක්ෂකයා ඇද බැඳ ගන්නා ලෙස කතාව කෙලින්ම පටන් ගන්න."
+            flow_note = "මෙය කතාවේ ආරම්භක දර්ශනයයි. ප්‍රේක්ෂකයා ඇද බැඳ ගන්නා ලෙස කතාව කෙලින්ම පටන් ගන්න."
         elif part_num == total_chapters:
             flow_note = (
-                f"පෙර දර්ශනය අවසන් වූයේ මෙසේය: \"{prev_tail}\"\n"
-                "එතැනින්ම කතාව දිගටම ගෙනගොස්, අවසාන දර්ශනයට ගැළපෙන තියුණු, මතක හිටින අවසානයක් දෙන්න."
+                f'පෙර දර්ශනය අවසන් වූයේ මෙසේය: "{prev_tail}"\n'
+                "එතැනින්ම කතාව දිගටම ගෙනගොස්, අවසාන දර්ශනයට ගැළපෙන තියුණු අවසානයක් දෙන්න."
             )
         else:
-            next_hint = (chapters[idx + 1].get("text") or "")[:220]
             flow_note = (
-                f"පෙර දර්ශනය අවසන් වූයේ මෙසේය: \"{prev_tail}\"\n"
-                "නැවත හැඳින්වීමක් නැතුව එතැනින්ම මේ දර්ශනයේ සිදුවීම් ස්වභාවිකව ඉදිරියට කියන්න.\n"
-                f"(සන්දර්භය සඳහා පමණයි — ඊළඟ දර්ශනය පටන් ගන්නේ මෙතැනින්: \"{next_hint}\" — ඒක දැන්ම කියන්න එපා, එතැනට ලස්සනට සම්බන්ධ වෙන්න පමණක් මේ කොටස අවසන් කරන්න.)"
+                f'පෙර දර්ශනය අවසන් වූයේ මෙසේය: "{prev_tail}"\n'
+                "නැවත හැඳින්වීමක් නැතුව එතැනින්ම මේ දර්ශනයේ සිදුවීම් ස්වභාවිකව ඉදිරියට කියන්න."
             )
 
         src_text = ch["text"][:5000] if ch["text"] else f"Describe the eerie visual moment in: {title}"
-        bible_block = f"\nGlobal Story Bible (for consistent names & plot):\n{story_bible}\n" if story_bible else ""
         user_prompt = (
             f"Video Title: {title}\n"
-            f"{bible_block}"
             f"Scene {part_num} of {total_chapters} (Video window: {int(ch['start'])}s to {int(ch['end'])}s)\n"
             f"Target Length: {min_words} to {target_words} Sinhala words.\n"
             f"{flow_note}\n\n"
@@ -1559,6 +1285,289 @@ def write_continuous_sinhala_story(chapters, title, cold_open_hook="", story_bib
     return story_chapters
 
 
+# ==================================================================
+# Interactive Telegram Script Review & Edit (Send -> Edit -> Resume)
+# ==================================================================
+def _tg_api_url(method):
+    return f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}"
+
+
+def _tg_chat_matches(msg_chat, target_chat_str):
+    if not isinstance(msg_chat, dict) or not target_chat_str:
+        return False
+    target = target_chat_str.strip()
+    cid = str(msg_chat.get("id", "")).strip()
+    if cid and cid == target:
+        return True
+    uname = (msg_chat.get("username") or "").strip().lower()
+    if uname and target.lstrip("@").lower() == uname:
+        return True
+    return False
+
+
+def _tg_get_latest_update_id():
+    try:
+        r = requests.get(_tg_api_url("getUpdates"), params={"timeout": 0}, timeout=15)
+        if r.status_code == 200:
+            results = r.json().get("result") or []
+            if results:
+                return max(int(u.get("update_id", 0)) for u in results)
+    except Exception as e:
+        print(f"Telegram getUpdates init warning: {str(e)[:120]}")
+    return 0
+
+
+def _tg_send_text(text):
+    try:
+        r = requests.post(
+            _tg_api_url("sendMessage"),
+            data={"chat_id": TELEGRAM_CHAT_ID, "text": text[:4096]},
+            timeout=25,
+        )
+        return r.status_code == 200
+    except Exception as e:
+        print(f"Telegram sendMessage warning: {str(e)[:120]}")
+        return False
+
+
+def _tg_send_document(file_path, caption=""):
+    try:
+        with open(file_path, "rb") as f:
+            r = requests.post(
+                _tg_api_url("sendDocument"),
+                data={"chat_id": TELEGRAM_CHAT_ID, "caption": caption[:1024]},
+                files={"document": (os.path.basename(file_path), f, "text/plain; charset=utf-8")},
+                timeout=60,
+            )
+        return r.status_code == 200
+    except Exception as e:
+        print(f"Telegram sendDocument warning: {str(e)[:120]}")
+        return False
+
+
+def _tg_download_file_text(file_id):
+    r = requests.get(_tg_api_url("getFile"), params={"file_id": file_id}, timeout=20)
+    r.raise_for_status()
+    file_path = (r.json().get("result") or {}).get("file_path")
+    if not file_path:
+        raise Exception("Telegram getFile returned empty file_path.")
+    dl_url = f"https://api.telegram.org/file/bot{TELEGRAM_BOT_TOKEN}/{file_path}"
+    dl = requests.get(dl_url, timeout=45)
+    dl.raise_for_status()
+    return dl.content.decode("utf-8-sig", errors="replace").strip()
+
+
+def _format_script_for_review(chapters, story_chapters, vid, title):
+    lines = [
+        f"# Video: {title}",
+        f"# ID: {vid} | Frames: {len(story_chapters)}",
+        "# උපදෙස්: පහත === FRAME N === කොටස් ඔබට කැමති විදිහට edit කරලා මේ .txt file එකම ආපහු Telegram එකට එවන්න.",
+        "# (එක frame එකක් විතරක් වෙනස් කරන්න ඕන නම් ඒ === FRAME N === කොටස විතරක් message එකක් විදිහට එවන්නත් පුළුවන්.)",
+        "",
+    ]
+    for idx, (ch, text) in enumerate(zip(chapters, story_chapters), start=1):
+        lines.append(f"=== FRAME {idx} [{int(ch['start'])}s - {int(ch['end'])}s] ===")
+        lines.append(text.strip())
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+def _split_plain_text_across_frames(full_text, num_frames):
+    cleaned = re.sub(r"\s+", " ", (full_text or "").strip())
+    if num_frames <= 1 or not cleaned:
+        return [cleaned] * max(1, num_frames)
+    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+    if len(sents) < num_frames:
+        words = cleaned.split()
+        step = max(1, math.ceil(len(words) / num_frames))
+        parts = [" ".join(words[i * step : (i + 1) * step]).strip() for i in range(num_frames)]
+        return [p or cleaned for p in parts]
+
+    total_chars = sum(len(s) for s in sents)
+    target_per_frame = total_chars / num_frames
+    frames = []
+    cur = []
+    cur_len = 0
+    for s_idx, sent in enumerate(sents):
+        remaining_sents = len(sents) - s_idx
+        remaining_frames = num_frames - len(frames)
+        cur.append(sent)
+        cur_len += len(sent)
+        if remaining_frames > 1 and (cur_len >= target_per_frame or remaining_sents == remaining_frames):
+            frames.append(" ".join(cur).strip())
+            cur = []
+            cur_len = 0
+    if cur:
+        if len(frames) < num_frames:
+            frames.append(" ".join(cur).strip())
+        else:
+            frames[-1] = (frames[-1] + " " + " ".join(cur)).strip()
+    while len(frames) < num_frames:
+        frames.append(frames[-1])
+    return frames[:num_frames]
+
+
+def _parse_reviewed_script(raw_text, original_chapters):
+    """
+    Parse user's edited Sinhala script returned via Telegram (.txt file or message):
+    - If === FRAME N === markers are present: updates ONLY those exact frame numbers
+      (supports both full-script edits AND quick single-frame partial edits!).
+    - If no markers are present: cleanly splits the edited script across all frames.
+    Returns (updated_chapters_list, changed_frame_count).
+    """
+    num_frames = len(original_chapters)
+    body_lines = [ln for ln in (raw_text or "").splitlines() if not ln.strip().startswith("#")]
+    body = "\n".join(body_lines).strip()
+    if not body:
+        return list(original_chapters), 0
+
+    marker_re = re.compile(r"^\s*=*\s*FRAME\s*(\d+)[^\n]*=*\s*$", flags=re.IGNORECASE | re.MULTILINE)
+    matches = list(marker_re.finditer(body))
+    if matches:
+        updated = list(original_chapters)
+        changed = 0
+        for i, m in enumerate(matches):
+            frame_num = int(m.group(1))
+            if not (1 <= frame_num <= num_frames):
+                continue
+            start_pos = m.end()
+            end_pos = matches[i + 1].start() if i + 1 < len(matches) else len(body)
+            frame_text = sinhala_phonetic_cleanup(body[start_pos:end_pos].strip())
+            if frame_text:
+                updated[frame_num - 1] = frame_text
+                changed += 1
+        return updated, changed
+
+    split_parts = _split_plain_text_across_frames(body, num_frames)
+    updated = [sinhala_phonetic_cleanup(p) or orig for p, orig in zip(split_parts, original_chapters)]
+    return updated, num_frames
+
+
+def review_script_via_telegram(vid, title, chapters, story_chapters, wd):
+    """
+    Send the generated Sinhala script to Telegram as an editable .txt file,
+    wait for the user to approve (/ok) or send back an edited script (.txt or message),
+    and return the final approved script list before TTS & video rendering begin.
+    """
+    if not TELEGRAM_SCRIPT_REVIEW:
+        return story_chapters
+    if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
+        print("Telegram script review skipped (TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing).")
+        return story_chapters
+
+    print(f"Sending Sinhala script for {vid} to Telegram for manual review...")
+    offset = _tg_get_latest_update_id() + 1
+    script_file = os.path.join(wd, f"script_{vid}.txt")
+    formatted = _format_script_for_review(chapters, story_chapters, vid, title)
+    with open(script_file, "w", encoding="utf-8") as f:
+        f.write(formatted)
+
+    total_words = sum(len(s.split()) for s in story_chapters)
+    caption = f"📝 Sinhala Script Review — {title[:80]}\nFrames: {len(story_chapters)} | Words: ~{total_words}"
+    sent_doc = _tg_send_document(script_file, caption=caption)
+    if not sent_doc:
+        print("Warning: Could not send script file to Telegram. Continuing with original script.")
+        return story_chapters
+
+    if TELEGRAM_REVIEW_TIMEOUT_SEC > 0:
+        wait_mins = max(1, TELEGRAM_REVIEW_TIMEOUT_SEC // 60)
+        wait_header = f"👀 පිටපත පරීක්ෂා කරන්න (විනාඩි {wait_mins}ක් බලාගෙන ඉන්නවා):"
+        deadline = time.time() + TELEGRAM_REVIEW_TIMEOUT_SEC
+        wait_log = f"Waiting up to {TELEGRAM_REVIEW_TIMEOUT_SEC}s for your Telegram reply..."
+    else:
+        wait_header = "👀 පිටපත පරීක්ෂා කරන්න (ඔයා reply කරනකම්ම මම බලාගෙන ඉන්නවා):"
+        deadline = None
+        wait_log = "Waiting indefinitely for your Telegram reply (/ok, edited .txt, edited text, or /cancel)..."
+
+    instructions = (
+        f"{wait_header}\n\n"
+        "✅ අඩුපාඩු නැත්නම්: /ok කියලා එවන්න (එවෙලෙම වීඩියෝ එක හැදෙනවා).\n\n"
+        "✏️ වෙනස් කරන්න ඕන නම්:\n"
+        "1) උඩ තියෙන script_*.txt file එක edit කරලා ආපහු මෙතනටම file එකක් විදිහට එවන්න.\n"
+        "2) නැත්නම් වෙනස් කරපු කොටස (උදා: === FRAME 3 === කියලා ඒ කොටස විතරක් හෝ මුළු පිටපතම) message එකක් විදිහට එවන්න.\n\n"
+        "❌ මේ වීඩියෝ එක නවත්තන්න: /cancel"
+    )
+    _tg_send_text(instructions)
+    print(wait_log)
+
+    while deadline is None or time.time() < deadline:
+        try:
+            r = requests.get(
+                _tg_api_url("getUpdates"),
+                params={"offset": offset, "timeout": 15},
+                timeout=25,
+            )
+            if r.status_code == 200:
+                for upd in r.json().get("result") or []:
+                    upd_id = int(upd.get("update_id", 0))
+                    if upd_id >= offset:
+                        offset = upd_id + 1
+                    msg = upd.get("message") or upd.get("edited_message") or upd.get("channel_post")
+                    if not isinstance(msg, dict):
+                        continue
+                    if not _tg_chat_matches(msg.get("chat"), TELEGRAM_CHAT_ID):
+                        continue
+                    if (msg.get("from") or {}).get("is_bot"):
+                        continue
+
+                    # 1. Check if user uploaded an edited .txt document
+                    doc = msg.get("document")
+                    if isinstance(doc, dict) and doc.get("file_id"):
+                        fname = (doc.get("file_name") or "").lower()
+                        mime = (doc.get("mime_type") or "").lower()
+                        if fname.endswith(".txt") or "text" in mime:
+                            try:
+                                edited_raw = _tg_download_file_text(doc["file_id"])
+                                updated, changed = _parse_reviewed_script(edited_raw, story_chapters)
+                                if changed > 0:
+                                    _tg_send_text(
+                                        f"✅ සංස්කරණය කළ .txt පිටපත ලැබුණා (Frames {changed}/{len(story_chapters)} යාවත්කාලීන කළා)! "
+                                        "දැන් Voiceover සහ Video Render ආරම්භ කරනවා..."
+                                    )
+                                    print(f"Applied edited .txt script from Telegram ({changed} frames updated).")
+                                    return updated
+                                _tg_send_text("⚠️ එවපු .txt file එක හිස්. කරුණාකර ආපහු පරීක්ෂා කරලා එවන්න හෝ /ok දාන්න.")
+                            except Exception as de:
+                                _tg_send_text(f"⚠️ File එක කියවන්න බැරි වුණා: {str(de)[:120]}")
+                            continue
+
+                    # 2. Check text reply commands or edited script text
+                    txt = (msg.get("text") or "").strip()
+                    if not txt:
+                        continue
+                    low = txt.lower()
+                    if low in ("/ok", "ok", "okay", "yes", "approve", "හරි", "ඕකේ"):
+                        _tg_send_text("✅ පිටපත අනුමතයි! දැන් Voiceover සහ Video Render ආරම්භ කරනවා...")
+                        print("Original script approved via Telegram.")
+                        return story_chapters
+                    if low in ("/cancel", "cancel", "/skip", "skip", "/stop", "stop"):
+                        _tg_send_text("❌ මේ වීඩියෝ එක cancel කළා. (done.txt එකට add වෙන්නේ නැහැ)")
+                        raise Exception("Script review cancelled by user via Telegram.")
+
+                    # Treat longer text messages or FRAME-marked messages as edited script
+                    if len(txt) >= 25 or re.search(r"FRAME\s*\d+", txt, flags=re.IGNORECASE):
+                        updated, changed = _parse_reviewed_script(txt, story_chapters)
+                        if changed > 0:
+                            _tg_send_text(
+                                f"✅ සංස්කරණය කළ පිටපත ලැබුණා (Frames {changed}/{len(story_chapters)} යාවත්කාලීන කළා)! "
+                                "දැන් Voiceover සහ Video Render ආරම්භ කරනවා..."
+                            )
+                            print(f"Applied edited text script from Telegram ({changed} frames updated).")
+                            return updated
+        except Exception as e:
+            if "cancelled by user" in str(e).lower():
+                raise
+            print(f"Telegram review poll warning: {str(e)[:120]}")
+        time.sleep(TELEGRAM_REVIEW_POLL_SEC)
+
+    if TELEGRAM_REVIEW_ON_TIMEOUT == "abort":
+        _tg_send_text("⏱️ පිටපත පරීක්ෂා කිරීමේ කාලය අවසන්. වීඩියෝ එක නතර කළා.")
+        raise Exception("Telegram script review timed out (TELEGRAM_REVIEW_ON_TIMEOUT=abort).")
+    _tg_send_text("⏱️ පරීක්ෂා කිරීමේ කාලය අවසන් — මුල් පිටපතෙන්ම Voiceover සහ Video Render ආරම්භ කරනවා...")
+    print("Telegram review timed out; proceeding automatically with original script.")
+    return story_chapters
+
+
 def _split_into_tts_paragraphs(text, max_chars=2200):
     """
     Keep each time frame in 1 smooth continuous TTS request whenever possible
@@ -1569,7 +1578,6 @@ def _split_into_tts_paragraphs(text, max_chars=2200):
         return []
     if len(cleaned) <= max_chars:
         return [cleaned]
-
     sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
     chunks = []
     buf = ""
@@ -1587,15 +1595,13 @@ def _split_into_tts_paragraphs(text, max_chars=2200):
 # ==================================================================
 # Primary AI Voice: Gemini 3.8 Flash TTS (Free Tier) -> Edge-TTS Fallback
 # ==================================================================
-def synthesize_gemini_38_tts(clean_text, raw_out_mp3, style_override=None):
+def synthesize_gemini_38_tts(clean_text, raw_out_mp3):
     global _GEMINI_KEY_IDX, _GEMINI_TTS_DISABLED
     if _GEMINI_TTS_DISABLED or not GEMINI_API_KEYS:
         return False
 
     num_keys = len(GEMINI_API_KEYS)
     last_err = None
-    tts_style = style_override or GEMINI_TTS_STYLE
-
     for model in GEMINI_TTS_MODELS:
         for attempt in range(num_keys):
             key = GEMINI_API_KEYS[(_GEMINI_KEY_IDX + attempt) % num_keys]
@@ -1611,7 +1617,7 @@ def synthesize_gemini_38_tts(clean_text, raw_out_mp3, style_override=None):
                         "parts": [
                             {
                                 "text": clean_text,
-                                "speechMetadata": {"style": tts_style},
+                                "speechMetadata": {"style": GEMINI_TTS_STYLE},
                             }
                         ],
                     }
@@ -1651,7 +1657,6 @@ def synthesize_gemini_38_tts(clean_text, raw_out_mp3, style_override=None):
                             break
                     if audio_b64:
                         break
-
                 if not audio_b64:
                     last_err = f"{model} returned no audio bytes"
                     continue
@@ -1698,10 +1703,10 @@ def synthesize_gemini_38_tts(clean_text, raw_out_mp3, style_override=None):
     return False
 
 
-def make_natural_sinhala_tts(text, out_path, style_override=None, edge_rate_override=None):
+def make_natural_sinhala_tts(text, out_path):
     """
     Synthesize crystal-clear, smooth Sinhala voiceover with gentle broadcast clarity EQ,
-    soft compression, and trimmed edge silence so there are no awkward robotic gaps.
+    soft compression, and trimmed edge silence so there are no awkward robotic gaps or muddy bass.
     """
     clean_text = sinhala_phonetic_cleanup(text)
     if not clean_text:
@@ -1713,18 +1718,17 @@ def make_natural_sinhala_tts(text, out_path, style_override=None, edge_rate_over
     used_gemini_tts = False
 
     if TTS_ENGINE == "gemini" and GEMINI_API_KEYS:
-        if synthesize_gemini_38_tts(clean_text, raw_tts, style_override=style_override):
+        if synthesize_gemini_38_tts(clean_text, raw_tts):
             generated = True
             used_gemini_tts = True
 
     if not generated and HAS_EDGE_TTS:
-        use_rate = edge_rate_override or VOICE_RATE
         for retry in range(3):
             try:
                 async def _go():
                     await asyncio.wait_for(
                         edge_tts.Communicate(
-                            clean_text, VOICE, rate=use_rate, pitch=VOICE_PITCH
+                            clean_text, VOICE, rate=VOICE_RATE, pitch=VOICE_PITCH
                         ).save(raw_tts),
                         timeout=95,
                     )
@@ -1755,7 +1759,7 @@ def make_natural_sinhala_tts(text, out_path, style_override=None, edge_rate_over
             print(f"gTTS Sinhala fallback warning: {e}")
 
     if not generated:
-        silent_audio(out_path, 3.0 if style_override else 0.5)
+        silent_audio(out_path, 0.5)
         return
 
     if SPOOKY_AUDIO_FX and not used_gemini_tts:
@@ -1802,7 +1806,7 @@ def make_natural_sinhala_tts(text, out_path, style_override=None, edge_rate_over
             os.remove(raw_tts)
 
 
-def synthesize_chapter_audio(ch_text, out_mp3, wd, prefix, style_override=None, edge_rate_override=None):
+def synthesize_chapter_audio(ch_text, out_mp3, wd, prefix):
     """
     Voice a single time frame as ONE continuous TTS clip whenever possible
     (joining any overflow chunk with a smooth 60ms crossfade — zero choppy pauses).
@@ -1811,12 +1815,7 @@ def synthesize_chapter_audio(ch_text, out_mp3, wd, prefix, style_override=None, 
     files = []
     for p_idx, p_text in enumerate(paras):
         part_p = os.path.join(wd, f"{prefix}_p{p_idx:02d}.mp3")
-        make_natural_sinhala_tts(
-            p_text,
-            part_p,
-            style_override=style_override,
-            edge_rate_override=edge_rate_override,
-        )
+        make_natural_sinhala_tts(p_text, part_p)
         if os.path.exists(part_p) and media_duration(part_p) > 0.15:
             files.append(part_p)
 
@@ -1841,47 +1840,6 @@ def synthesize_chapter_audio(ch_text, out_mp3, wd, prefix, style_override=None, 
         cur = merged
 
 
-def _build_hook_audio_with_sfx(hook_voice_mp3, out_mp3, wd):
-    """
-    Enhance the Cold-Open Hook narration with a subtle suspense heartbeat pulse
-    and a cinematic sub-bass tension riser + impact hit right at the transition into Scene 1.
-    """
-    dur = max(media_duration(hook_voice_mp3), 1.5)
-    if not ADD_HOOK_SFX or dur < 1.8:
-        shutil.copy2(hook_voice_mp3, out_mp3)
-        return
-
-    riser_start = max(0.2, dur - 1.7)
-    impact_start = max(0.2, dur - 0.55)
-
-    expr = (
-        f"0.055*sin(2*PI*52*t)*(0.5+0.5*sin(2*PI*1.35*t))"
-        f"+0.09*gte(t,{riser_start:.3f})*((t-{riser_start:.3f})/1.7)*sin(2*PI*(65+140*((t-{riser_start:.3f})/1.7))*t)"
-        f"+0.24*gte(t,{impact_start:.3f})*exp(-5.5*(t-{impact_start:.3f}))*sin(2*PI*48*t)"
-    )
-    af = (
-        f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.08[hv];"
-        f"aevalsrc='{expr}':s=44100:d={dur:.3f},lowpass=f=320,aformat=channel_layouts=stereo[sfx];"
-        f"[hv][sfx]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]"
-    )
-    af_path = os.path.join(wd, "hook_sfx.filter")
-    with open(af_path, "w", encoding="utf-8") as f:
-        f.write(af)
-    try:
-        run(
-            [
-                "ffmpeg", "-y", "-i", hook_voice_mp3,
-                "-filter_complex_script", af_path,
-                "-map", "[aout]", "-c:a", "libmp3lame", "-b:a", "192k",
-                out_mp3,
-            ],
-            timeout=120,
-        )
-    except Exception as e:
-        print(f"Hook SFX fallback note ({str(e)[:120]}), using clean hook voice.")
-        shutil.copy2(hook_voice_mp3, out_mp3)
-
-
 def _sanitize_youtube_text(text, max_len):
     cleaned = (text or "").replace("<", "").replace(">", "").strip()
     return cleaned[:max_len].strip()
@@ -1900,10 +1858,6 @@ def _clean_thumb_caption(text):
 
 
 def generate_viral_thumbnail_caption(orig_title, story_context=""):
-    """
-    Ask Gemini specifically for an irresistible, high-CTR Sinhala YouTube thumbnail caption
-    tailored directly to THIS video's plot/twist (4 to 7 punchy Sinhala words).
-    """
     context_snip = (story_context or "").strip()[:1800]
     sys_prompt = (
         "ඔබ ශ්‍රී ලංකාවේ වැඩිම Views ගන්නා Horror / Mystery / SCP YouTube නාලිකාවක "
@@ -1915,14 +1869,14 @@ def generate_viral_thumbnail_caption(orig_title, story_context=""):
         "2. 'මේ භයානක අභිරහස ඇහුවොත් ඇඟ හිරිවැටෙනවා' වගේ සාමාන්‍ය පොදු වාක්‍ය කිසිසේත්ම එපා!\n"
         "3. Mobile තිරයේ ඉතා ලොකුවට පෙනෙන ලෙස වචන 2 සිට 5 දක්වා ඉතා කෙටි, තියුණු කථන සිංහල වාක්‍යයක් පමණක් ලියන්න (උපරිම අකුරු 34).\n"
         "4. ඉංග්‍රීසි අකුරු, SCP අංක, ඉමෝජි, උදෘත පාඨ (\"), හෝ අමතර විස්තර කිසිවක් දාන්න එපා.\n"
-        "5. උදාහරණ රටාවන්: 'යක්ෂයා එක්ක ගිවිසුමක් ගැහුවොත් වෙන දේ!', "
-        "'මෙයාගේ මූණ දිහා බැලුවොත් මරණය!', 'මේ ෆ්‍රිජ් එකේ චිත්‍ර බැලුවොත් ඉවරයි!'\n"
+        "5. උදාහරණ රටාවන්: 'යක්ෂයා එක්ක ගිවිසුමක්!', "
+        "'මූණ දිහා බැලුවොත් මරණය!', 'මේ හීනේ දැක්කොත් ඉවරයි!'\n"
         "6. Thumbnail එකේ දාන සිංහල වාක්‍යය පමණක් ප්‍රතිදානය කරන්න."
     )
     user_prompt = f"Original Video Title: {orig_title}\n"
     if context_snip:
         user_prompt += f"\nVideo Story Context:\n{context_snip}\n"
-    user_prompt += "\nWrite ONLY the 4-7 word viral Sinhala thumbnail caption:"
+    user_prompt += "\nWrite ONLY the 2-5 word viral Sinhala thumbnail caption:"
 
     for attempt in range(2):
         try:
@@ -1932,10 +1886,10 @@ def generate_viral_thumbnail_caption(orig_title, story_context=""):
                 raw = ai_generate(sys_prompt, user_prompt, max_tokens=160)
             first_line = next((ln.strip() for ln in (raw or "").splitlines() if ln.strip()), "")
             cand = _clean_thumb_caption(first_line)
-            if _has_sinhala(cand) and len(cand.split()) >= 3 and "ඇඟ හිරිවැටෙනවා" not in cand:
-                if len(cand) > 58:
+            if _has_sinhala(cand) and len(cand.split()) >= 2 and "ඇඟ හිරිවැටෙනවා" not in cand:
+                if len(cand) > 48:
                     words = cand.split()
-                    cand = " ".join(words[:7]).rstrip(",.;:-")
+                    cand = " ".join(words[:5]).rstrip(",.;:-")
                 print(f"Generated Video-Specific Thumbnail Caption: {cand}")
                 return cand
         except Exception as e:
@@ -1944,13 +1898,8 @@ def generate_viral_thumbnail_caption(orig_title, story_context=""):
 
 
 def generate_youtube_metadata(orig_title, story_context=""):
-    """
-    Generate a viral, curiosity-gap SINHALA-FIRST YouTube title, a video-specific click-worthy
-    Sinhala thumbnail caption from Gemini, description, and tags.
-    """
     scp_top, scp_num = _extract_scp_code(orig_title, "")
     scp_tag = f"{scp_top}-{scp_num}" if scp_num != "FILE" else "SCP"
-
     dedicated_hook = generate_viral_thumbnail_caption(orig_title, story_context=story_context)
     fallback_hook = dedicated_hook or "මේ භයානක සත්‍යය දැනගත්තොත් පුදුම වෙයි!"
     fallback_title = _sanitize_youtube_text(f"{fallback_hook} | {scp_tag} සිංහල කතාව", 95)
@@ -1971,8 +1920,8 @@ def generate_youtube_metadata(orig_title, story_context=""):
         "STRICT RULES:\n"
         "1. 'title' MUST start with an irresistible, scary, video-specific SINHALA sentence (in Sinhala script!) "
         "and end with ' | SCP-XXX'. NEVER start with English words, NEVER use emojis at the start, keep under 85 characters.\n"
-        "2. 'thumb_hook' MUST be a short, shocking 4-to-7 word SINHALA curiosity hook specific to THIS video "
-        "(pure Sinhala script, NO English words, NO emojis, max 48 characters).\n"
+        "2. 'thumb_hook' MUST be a short, shocking 2-to-5 word SINHALA curiosity hook specific to THIS video "
+        "(pure Sinhala script, NO English words, NO emojis, max 34 characters).\n"
         "3. 'description' MUST be a 3-4 line engaging Sinhala description based on the video + 8 hashtags (#DarkFilesLK #SCPSinhala ...).\n"
         '4. Return ONLY valid JSON: {"title": "...", "thumb_hook": "...", "description": "...", "tags": [...]}'
     )
@@ -1988,15 +1937,12 @@ def generate_youtube_metadata(orig_title, story_context=""):
         raw_hook = _clean_thumb_caption(_sanitize_youtube_text(parsed.get("thumb_hook") or "", 60))
         yt_desc = _sanitize_youtube_text(parsed.get("description") or fallback_desc, 4800)
         yt_tags = [str(t)[:30] for t in (parsed.get("tags") or fallback_tags)[:10] if str(t).strip()]
-
         yt_title = raw_title if _has_sinhala(raw_title) else fallback_title
         if scp_tag not in yt_title and len(yt_title) + len(scp_tag) + 3 <= 98:
             yt_title = f"{yt_title} | {scp_tag}"
-
         thumb_hook = dedicated_hook or (raw_hook if _has_sinhala(raw_hook) else yt_title.split("|")[0].strip())
         if not _has_sinhala(thumb_hook):
             thumb_hook = fallback_hook
-
         print(f"Generated Sinhala Title: {yt_title}")
         print(f"Final Thumbnail Hook: {thumb_hook}")
         return yt_title, yt_desc, (yt_tags or fallback_tags), thumb_hook
@@ -2029,196 +1975,11 @@ def make_watermark_overlay(path, w, h):
     img.save(path)
 
 
-def make_hook_overlay_png(path, w, h, orig_title, hook_banner):
-    """
-    Create a sleek movie-trailer overlay for the Cold-Open Hook:
-    - Subtle cinematic letterbox bars (top & bottom)
-    - Top-left dark crimson 'REC | SCP-XXX CLASSIFIED' badge
-    - Bottom-center high-contrast Sinhala teaser bar (readable even on muted autoplay!)
-    """
-    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    if not ENABLE_HOOK_OVERLAY:
-        img.save(path)
-        return
-
-    d = ImageDraw.Draw(img)
-    bar_h = int(h * 0.055)
-    d.rectangle([0, 0, w, bar_h], fill=(5, 5, 8, 220))
-    d.rectangle([0, h - bar_h, w, h], fill=(5, 5, 8, 220))
-
-    sinhala_fonts = [
-        "/usr/share/fonts/truetype/noto/NotoSansSinhala-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansSinhala-Regular.ttf",
-        FONT_PATH,
-    ]
-    en_candidates = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        FONT_PATH,
-    ]
-    si_path = next((p for p in sinhala_fonts if os.path.exists(p)), FONT_PATH)
-    en_path = next((p for p in en_candidates if os.path.exists(p)), FONT_PATH)
-
-    scp_top, scp_num = _extract_scp_code(orig_title, "")
-    badge_text = f"REC  |  {scp_top}-{scp_num} CLASSIFIED" if scp_num != "FILE" else "REC  |  CLASSIFIED FILE"
-    try:
-        badge_font = ImageFont.truetype(en_path, 22 if w >= 1000 else 18)
-    except Exception:
-        badge_font = ImageFont.load_default()
-
-    bx, by = 28, bar_h + 18
-    tbox = d.textbbox((0, 0), badge_text, font=badge_font)
-    bw = (tbox[2] - tbox[0]) + 46
-    bh = (tbox[3] - tbox[1]) + 20
-    d.rounded_rectangle(
-        [bx, by, bx + bw, by + bh],
-        radius=6,
-        fill=(14, 14, 18, 215),
-        outline=(210, 28, 36, 235),
-        width=2,
-    )
-    d.ellipse([bx + 12, by + bh // 2 - 6, bx + 24, by + bh // 2 + 6], fill=(235, 32, 42, 255))
-    d.text((bx + 32, by + 8), badge_text, font=badge_font, fill=(245, 245, 248, 255))
-
-    clean_banner = _clean_thumb_caption(hook_banner)
-    if clean_banner:
-        max_w = int(w * 0.84)
-        start_sz = 36 if w >= 1000 else 28
-        min_sz = 22
-        used_si = used_en = ImageFont.load_default()
-        sz = start_sz
-        for sz in range(start_sz, min_sz - 1, -2):
-            try:
-                used_si = ImageFont.truetype(si_path, sz)
-                used_en = ImageFont.truetype(en_path, max(18, sz - 2))
-            except Exception:
-                break
-            if _measure_mixed_width(d, clean_banner, used_si, used_en) <= max_w:
-                break
-
-        tw = _measure_mixed_width(d, clean_banner, used_si, used_en)
-        pad_x, pad_y = 32, 14
-        pill_w = min(w - 60, tw + pad_x * 2)
-        pill_h = int(sz * 1.45) + pad_y
-        px0 = (w - pill_w) // 2
-        py0 = h - bar_h - pill_h - 18
-
-        d.rounded_rectangle(
-            [px0, py0, px0 + pill_w, py0 + pill_h],
-            radius=10,
-            fill=(10, 10, 14, 222),
-            outline=(255, 210, 48, 220),
-            width=2,
-        )
-        tx = px0 + max(14, (pill_w - tw) // 2)
-        ty = py0 + (pill_h - int(sz * 1.15)) // 2 - 2
-        _draw_mixed_line(d, tx + 2, ty + 2, clean_banner, used_si, used_en, fill=(0, 0, 0, 220))
-        _draw_mixed_line(d, tx, ty, clean_banner, used_si, used_en, fill=(255, 222, 66, 255))
-
-    img.save(path)
-
-
-def _render_cold_open_video(video, total_dur, target_dur, out_mp4, wm_path, hook_overlay_path, wd):
-    """
-    Build a fast-paced, high-retention Cold-Open Teaser Montage (first 12-18s):
-    - Pulls 4-5 dramatic preview clips from across the story (22%, 42%, 62%, 78%, 88%)
-    - Joins them with crisp horror-trailer flash-to-black transitions (xfade=fadeblack)
-    - Applies a dark thriller trailer color grade + REC/Sinhala hook overlay
-    - Matches exact voice duration (target_dur) with ZERO silence
-    """
-    t_dur = max(float(target_dur), 1.5)
-    if VIDEO_MODE == "vertical":
-        w, h = 720, 1280
-        base_scale = (
-            f"hflip,split=2[vbg][vfg];"
-            f"[vbg]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-            f"boxblur=25:25,eq=brightness=-0.20:contrast=1.14[bg];"
-            f"[vfg]scale={w}:-2:force_original_aspect_ratio=decrease,"
-            f"eq=brightness=-0.05:contrast=1.16:saturation=0.84[fg];"
-            f"[bg][fg]overlay=(W-w)/2:(H-h)/2"
-        )
-    else:
-        w, h = 1280, 720
-        base_scale = (
-            f"hflip,scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-            f"eq=brightness=-0.06:contrast=1.16:saturation=0.82,vignette=PI/3.8"
-        )
-
-    num_cuts = max(3, min(5, int(round(t_dur / 3.2))))
-    xf_d = 0.22
-    clip_len = (t_dur + xf_d * (num_cuts - 1)) / num_cuts
-    clip_len = max(0.8, clip_len)
-
-    ratios = [0.22, 0.42, 0.62, 0.78, 0.88][:num_cuts]
-    max_start = max(0.0, total_dur - clip_len - 0.1)
-
-    v_inputs = []
-    filter_parts = []
-    for k, ratio in enumerate(ratios):
-        s_pos = min(max_start, max(0.0, total_dur * ratio))
-        src_len = min(clip_len, max(0.5, total_dur - s_pos))
-        v_inputs += ["-ss", f"{s_pos:.3f}", "-t", f"{src_len:.3f}", "-i", video]
-        pad_extra = max(0.0, clip_len - src_len + 0.15)
-        tpad_str = f",tpad=stop_mode=clone:stop_duration={pad_extra:.2f}" if pad_extra > 0.02 else ""
-        filter_parts.append(
-            f"[{k}:v]setpts=PTS-STARTPTS,fps=30,{base_scale}{tpad_str},"
-            f"trim=duration={clip_len:.3f},setpts=PTS-STARTPTS,format=yuv420p[h{k}]"
-        )
-
-    cur_lbl = "[h0]"
-    cur_dur = clip_len
-    for k in range(1, num_cuts):
-        offset = max(0.1, cur_dur - xf_d)
-        nxt_lbl = f"[hx{k}]"
-        filter_parts.append(
-            f"{cur_lbl}[h{k}]xfade=transition=fadeblack:duration={xf_d:.2f}:offset={offset:.3f}{nxt_lbl}"
-        )
-        cur_lbl = nxt_lbl
-        cur_dur = offset + clip_len
-
-    hook_ov_idx = num_cuts
-    wm_idx = num_cuts + 1
-    fade_out_st = max(0.1, t_dur - 0.35)
-
-    filter_parts.append(
-        f"{cur_lbl}fade=t=in:st=0:d=0.25,fade=t=out:st={fade_out_st:.3f}:d=0.35[hbase]"
-    )
-    filter_parts.append(f"[hbase][{hook_ov_idx}:v]overlay=0:0[hov]")
-    filter_parts.append(f"[hov][{wm_idx}:v]overlay=0:0,format=yuv420p[vout]")
-
-    fc = ";".join(filter_parts)
-    fc_f = os.path.join(wd, "cold_open.filter")
-    with open(fc_f, "w", encoding="utf-8") as f:
-        f.write(fc)
-
-    run(
-        [
-            "ffmpeg", "-y",
-            *v_inputs,
-            "-i", hook_overlay_path,
-            "-i", wm_path,
-            "-filter_complex_script", fc_f,
-            "-map", "[vout]",
-            "-an",
-            "-t", f"{t_dur:.3f}",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-r", "30",
-            out_mp4,
-        ],
-        timeout=600,
-    )
-    print(f" -> Cold-Open Montage rendered: {num_cuts} dramatic cuts ({t_dur:.2f}s, flash-to-black trailer style).")
-
-
 def _render_speed_balanced_video_part(
     video, v_start, v_end, target_dur, out_mp4, wm_path, wd, scene_idx, is_first=False, is_last=False
 ):
-    """
-    Render ONE video time-frame [v_start, v_end] as a video-only clip whose exact duration equals
-    target_dur while keeping playback speed strictly inside [MIN_VIDEO_SPEED, MAX_VIDEO_SPEED].
-    """
     v_dur = max(v_end - v_start, 0.5)
     t_dur = max(float(target_dur), 0.35)
-
     if VIDEO_MODE == "vertical":
         w, h = 720, 1280
         grade = (
@@ -2277,8 +2038,7 @@ def _render_speed_balanced_video_part(
             lbls.append(f"[c{k}]")
         wm_idx = sub_n
         fc = (
-            ";".join(prep)
-            + ";"
+            ";".join(prep) + ";"
             + "".join(lbls)
             + f"concat=n={sub_n}:v=1:a=0,{vfade_in}{grade}{vfade_out}[vbase];"
             + f"[vbase][{wm_idx}:v]overlay=0:0,format=yuv420p[vout]"
@@ -2306,10 +2066,6 @@ def _render_speed_balanced_video_part(
 
 
 def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
-    """
-    Join all frame voice clips into ONE uninterrupted, smoothly flowing master narration track
-    (with subtle 40ms crossfades between frames and ONE continuous dark ambience bed across the full duration).
-    """
     valid = [p for p in audio_clips if os.path.exists(p) and media_duration(p) > 0.1]
     if not valid:
         silent_audio(out_aac, 2.0)
@@ -2328,8 +2084,7 @@ def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
                 [
                     "ffmpeg", "-y", "-i", cur, "-i", nxt,
                     "-filter_complex", f"[0:a][1:a]acrossfade=d={xf:.3f}:c1=tri:c2=tri[aout]",
-                    "-map", "[aout]", "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
-                    merged,
+                    "-map", "[aout]", "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", merged,
                 ],
                 timeout=300,
             )
@@ -2365,24 +2120,23 @@ def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
         [
             "ffmpeg", "-y", "-i", master_voice,
             "-filter_complex_script", af_script,
-            "-map", "[aout]", "-c:a", "aac", "-b:a", "192k",
-            out_aac,
+            "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", out_aac,
         ],
         timeout=600,
     )
     return media_duration(out_aac)
 
 
-def final_edit(vid, video, out, wd, title="SCP Horror Story"):
+def final_edit(vid, video, out, wd, title="SCP Horror Story", enable_review=True):
     """
-    3-Pass Story-Coherent + Cold-Open Hook + Zero-Silence Speed-Sync Engine:
-    - Smart sentence-boundary frame splitting (zero mid-sentence cuts)
-    - Pass 0: Global Story Bible (reads entire transcript first for 100% consistent names & plot)
-    - Pass 1: Context-aware scene narration + Cold-Open Hook montage
-    - Pass 2: Full-Story Continuity & Coherency Editor (reads entire drafted story and fixes any
-      confusing, mismatched, or out-of-sync parts before voicing)
+    Zero-Silence Continuous-Voice & Speed-Balanced Full-Video Engine:
+    1. Splits the full video into N <= MAX_TIME_FRAMES contiguous time frames.
+    2. Generates continuous Sinhala narration for those exact N frames.
+    3. Sends the Sinhala script to Telegram for optional user review & editing!
+    4. Voices each approved/edited frame cleanly at 1.0x speed.
+    5. Speeds up or slows down each FULL video frame to match its exact voice window.
     """
-    print(f"Editing video ({VIDEO_MODE} mode, 3-Pass Story Continuity + Cold-Open Hook)...")
+    print(f"Editing video ({VIDEO_MODE} mode, <= {MAX_TIME_FRAMES} Frames Zero-Silence Speed Sync)...")
     dur = media_duration(video)
     if dur <= 0:
         raise Exception("Could not read video duration.")
@@ -2398,78 +2152,28 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     chapters = group_segments_into_chapters(
         segments, dur, max_frames=MAX_TIME_FRAMES, target_frame_sec=TARGET_FRAME_SEC
     )
-    print(f"Full video ({dur:.1f}s) smart-split into {len(chapters)} sentence-aligned frames (max {MAX_TIME_FRAMES}).")
+    print(f"Full video ({dur:.1f}s) split into {len(chapters)} time frames (max {MAX_TIME_FRAMES}). Writing continuous Sinhala story...")
+    story_chapters = write_continuous_sinhala_story(chapters, title)
 
-    # PASS 0: Global Story Bible
-    story_bible = build_story_bible(chapters, title)
-
-    # Cold-Open Hook (aware of full Story Bible)
-    use_cold_open = ENABLE_COLD_OPEN_HOOK and dur >= 8.0
-    cold_open_narration = ""
-    cold_open_banner = ""
-    if use_cold_open:
-        print("Generating video-specific Cold-Open Hook for maximum viewer retention...")
-        cold_open_narration, cold_open_banner = generate_cold_open_hook(
-            chapters, title, story_bible=story_bible
-        )
-
-    # PASS 1: Scene-by-Scene Draft with Global Story Bible + Next-Scene Awareness
-    print("Writing continuous high-retention Sinhala story (Pass 1)...")
-    story_chapters = write_continuous_sinhala_story(
-        chapters, title, cold_open_hook=cold_open_narration, story_bible=story_bible
-    )
-
-    # PASS 2: Full-Story Continuity & Coherency Audit (reads ALL frames together and fixes mismatches)
     if story_chapters:
-        story_chapters = audit_and_fix_full_story_continuity(
-            story_chapters,
-            chapters,
-            title,
-            story_bible=story_bible,
-            cold_open_hook=cold_open_narration,
-        )
-        if not use_cold_open and INTRO_TEXT.strip():
+        if INTRO_TEXT.strip():
             story_chapters[0] = f"{INTRO_TEXT.strip()} {story_chapters[0]}"
         if dur > 12.0 and OUTRO_TEXT.strip():
             story_chapters[-1] = f"{story_chapters[-1]} {OUTRO_TEXT.strip()}"
+
+    # Interactive Telegram Script Review & Edit step
+    if enable_review and story_chapters:
+        story_chapters = review_script_via_telegram(vid, title, chapters, story_chapters, wd)
 
     engine_label = (
         f"Gemini 3.8 Flash TTS ({GEMINI_TTS_VOICE})"
         if (TTS_ENGINE == "gemini" and GEMINI_API_KEYS)
         else f"Edge-TTS ({VOICE})"
     )
-    print(f"Voicing & speed-balancing via {engine_label}...")
-
+    print(f"Voicing & speed-balancing {len(chapters)} frames via {engine_label}...")
     xfade_sec = 0.04
     voice_clips = []
     voice_durs = []
-    scene_video_mp4s = []
-
-    if use_cold_open and cold_open_narration:
-        hook_raw_mp3 = os.path.join(wd, "cold_open_voice_raw.mp3")
-        hook_sfx_mp3 = os.path.join(wd, "cold_open_voice_sfx.mp3")
-        synthesize_chapter_audio(
-            cold_open_narration,
-            hook_raw_mp3,
-            wd,
-            prefix="hook",
-            style_override=GEMINI_HOOK_TTS_STYLE,
-            edge_rate_override="+3%",
-        )
-        _build_hook_audio_with_sfx(hook_raw_mp3, hook_sfx_mp3, wd)
-        hook_dur = max(media_duration(hook_sfx_mp3), 2.0)
-
-        hook_ov_png = os.path.join(wd, "hook_overlay.png")
-        make_hook_overlay_png(hook_ov_png, w, h, title, cold_open_banner)
-
-        hook_v_mp4 = os.path.join(wd, "scene_video_hook.mp4")
-        hook_v_target = max(1.5, hook_dur - xfade_sec)
-        _render_cold_open_video(
-            video, dur, hook_v_target, hook_v_mp4, wm_path, hook_ov_png, wd
-        )
-        voice_clips.append(hook_sfx_mp3)
-        scene_video_mp4s.append(hook_v_mp4)
-
     for idx, ch_script in enumerate(story_chapters):
         ch_mp3 = os.path.join(wd, f"scene_audio_{idx:02d}.mp3")
         synthesize_chapter_audio(ch_script, ch_mp3, wd, prefix=f"sc{idx:02d}")
@@ -2480,6 +2184,7 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
     master_aac = os.path.join(wd, "master_audio.m4a")
     master_audio_dur = _build_continuous_master_audio(voice_clips, master_aac, wd, xfade_sec=xfade_sec)
 
+    scene_video_mp4s = []
     num_frames = len(chapters)
     for idx, (ch, a_dur) in enumerate(zip(chapters, voice_durs)):
         v_target = max(0.35, a_dur - (xfade_sec if idx < num_frames - 1 else 0.0))
@@ -2508,10 +2213,7 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
                 safe_sp = sp.replace("'", "'\\''")
                 jf.write(f"file '{safe_sp}'\n")
         run(
-            [
-                "ffmpeg", "-y", "-f", "concat", "-safe", "0",
-                "-i", join_list, "-c", "copy", joined_video,
-            ],
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", join_list, "-c", "copy", joined_video],
             timeout=600,
         )
 
@@ -2519,8 +2221,7 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
         [
             "ffmpeg", "-y", "-i", joined_video, "-i", master_aac,
             "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "copy", "-c:a", "copy",
-            "-shortest", "-movflags", "+faststart",
+            "-c:v", "copy", "-c:a", "copy", "-shortest", "-movflags", "+faststart",
             out,
         ],
         timeout=600,
@@ -2531,13 +2232,15 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story"):
 
     final_dur = media_duration(out)
     print(
-        f"Cold-Open + {num_frames} story frames audited, speed-balanced & muxed! "
+        f"All {len(scene_video_mp4s)} frames speed-balanced & muxed with continuous voice! "
         f"Video: {final_dur:.2f}s | Audio: {master_audio_dur:.2f}s (ZERO silence gaps)."
     )
-    full_context = (f"{cold_open_narration} " if cold_open_narration else "") + " ".join(story_chapters)
-    return full_context[:2400]
+    return " ".join(story_chapters)[:2400]
 
 
+# ==================================================================
+# High-CTR Full-Bleed Thumbnail Engine (Cloudflare FLUX + Pillow)
+# ==================================================================
 def generate_cf_horror_bg(orig_title, out_path):
     """
     Generate a high-CTR, full-bleed 1280x720 horror thumbnail background via Cloudflare Workers AI
@@ -2614,7 +2317,6 @@ def generate_cf_horror_bg(orig_title, out_path):
 
 
 def _split_balanced_two_lines(draw, text, si_font, en_font):
-    """Split text into 2 visually balanced lines (no ugly 1-word orphan)."""
     words = (text or "").split()
     if len(words) <= 1:
         return [text.strip()] if text.strip() else []
@@ -2633,14 +2335,9 @@ def _split_balanced_two_lines(draw, text, si_font, en_font):
 
 
 def _fit_balanced_thumb_lines(draw, text, si_path, en_path, max_width, start_size=56, min_size=34):
-    """
-    Auto-fit the ENTIRE Sinhala caption onto 1 or 2 balanced lines without EVER dropping
-    or truncating a single word!
-    """
     clean = re.sub(r"\s+", " ", (text or "").strip())
     if not clean:
         clean = "භයානක අභිරහස් කතාව!"
-
     for size in range(start_size, min_size - 1, -2):
         try:
             si_f = ImageFont.truetype(si_path, size)
@@ -2648,14 +2345,11 @@ def _fit_balanced_thumb_lines(draw, text, si_path, en_path, max_width, start_siz
         except Exception:
             si_f = en_f = ImageFont.load_default()
             return [clean], si_f, en_f, size
-
         if _measure_mixed_width(draw, clean, si_f, en_f) <= max_width:
             return [clean], si_f, en_f, size
-
         pair = _split_balanced_two_lines(draw, clean, si_f, en_f)
         if all(_measure_mixed_width(draw, ln, si_f, en_f) <= max_width for ln in pair):
             return pair, si_f, en_f, size
-
     try:
         si_f = ImageFont.truetype(si_path, min_size)
         en_f = ImageFont.truetype(en_path, max(22, min_size - 2))
@@ -2665,7 +2359,6 @@ def _fit_balanced_thumb_lines(draw, text, si_path, en_path, max_width, start_siz
 
 
 def _draw_mixed_line(draw, x_start, y, text, si_font, en_font, fill, stroke_w=0, stroke_fill=(0, 0, 0, 255)):
-    """Draw a line containing both Sinhala and ASCII/English runs with zero tofu boxes."""
     x_cur = x_start
     for run_text in re.findall(r"[\x00-\x7F]+|[^\x00-\x7F]+", text):
         is_ascii = all(ord(c) < 128 for c in run_text)
@@ -2708,7 +2401,7 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
     - 100% full-bleed cinematic artwork (ZERO black top bar chopping off the subject!)
     - Smooth left-side dark gradient scrim so the subject on the right stays vivid & bright
     - Compact, sleek crimson 'SCP-XXXX' pill badge at top-left (no giant distracting circle)
-    - HUGE, bold 2-5 word Sinhala hook on the left (72-90px, white + electric yellow, thick black stroke)
+    - HUGE, bold 2-5 word Sinhala hook on the left (54-88px, white + electric yellow, thick black stroke)
     - ZERO cluttered English subtitles or redundant bottom bars
     """
     w, h = 1280, 720
@@ -2752,7 +2445,6 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
             ratio = 1.0 - (x / float(grad_end))
             alpha = int(225 * (ratio ** 1.35))
             sd.line([(x, 0), (x, h)], fill=(6, 6, 10, alpha))
-        # Subtle dark bottom-left glow
         for y in range(h - 90, h):
             a = int(110 * ((y - (h - 90)) / 90.0))
             sd.line([(0, y), (w, y)], fill=(6, 6, 10, a))
@@ -2784,7 +2476,6 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         bb = d.textbbox((0, 0), badge_str, font=badge_font)
         bw = (bb[2] - bb[0]) + 46
         bh = (bb[3] - bb[1]) + 24
-        # Drop shadow
         d.rounded_rectangle([bx + 4, by + 5, bx + bw + 4, by + bh + 5], radius=12, fill=(0, 0, 0, 170))
         d.rounded_rectangle(
             [bx, by, bx + bw, by + bh],
@@ -2802,8 +2493,6 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
 
         text_x = 46
         text_max_w = 640
-
-        # Auto-fit across 2-3 bold stacked lines at HUGE font sizes (88px down to 54px)
         best_lines = None
         best_si_f = best_en_f = ImageFont.load_default()
         best_sz = 64
@@ -2814,7 +2503,6 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
                 en_f = ImageFont.truetype(en_path, max(36, sz - 4))
             except Exception:
                 break
-            # Word-wrap into <= 3 punchy lines
             wrapped = []
             cur = ""
             for wd_tok in words:
@@ -2837,16 +2525,19 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
 
         line_gap = int(best_sz * 1.28)
         block_h = line_gap * len(best_lines)
-        # Center vertically below the top-left badge
         y_start = max(by + bh + 38, (h - block_h) // 2 + 24)
 
         for idx_ln, ln in enumerate(best_lines):
-            # Final punchline line in vivid electric yellow; earlier lines crisp pure white
             is_punch = (idx_ln == len(best_lines) - 1)
             fill_col = (255, 224, 30, 255) if is_punch else (255, 255, 255, 255)
-            # Soft drop shadow + thick 6px black outline for instant mobile pop
-            _draw_mixed_line(d, text_x + 5, y_start + 6, ln, best_si_f, best_en_f, fill=(0, 0, 0, 210), stroke_w=6, stroke_fill=(0, 0, 0, 210))
-            _draw_mixed_line(d, text_x, y_start, ln, best_si_f, best_en_f, fill=fill_col, stroke_w=6, stroke_fill=(0, 0, 0, 255))
+            _draw_mixed_line(
+                d, text_x + 5, y_start + 6, ln, best_si_f, best_en_f,
+                fill=(0, 0, 0, 210), stroke_w=6, stroke_fill=(0, 0, 0, 210),
+            )
+            _draw_mixed_line(
+                d, text_x, y_start, ln, best_si_f, best_en_f,
+                fill=fill_col, stroke_w=6, stroke_fill=(0, 0, 0, 255),
+            )
             y_start += line_gap
 
         canvas.convert("RGB").save(thumb_path, "JPEG", quality=95)
@@ -2928,7 +2619,7 @@ def upload_to_telegram(video_path, thumb_path, yt_title, yt_desc, vid):
                 files={"video": vf},
                 timeout=600,
             )
-            r.raise_for_status()
+        r.raise_for_status()
         print("Telegram Bot API upload complete!")
         return True
 
@@ -2937,151 +2628,11 @@ def upload_to_telegram(video_path, thumb_path, yt_title, yt_desc, vid):
 
 
 # ==================================================================
-# Publisher 2: PublishQ API (1-Key YouTube Auto-Upload up to 4 GB)
-# ==================================================================
-def _pq_trim_tags(tags, max_total_chars=450):
-    clean_tags = []
-    total = 0
-    for t in tags or []:
-        s = str(t).replace("<", "").replace(">", "").strip()
-        if not s:
-            continue
-        cost = len(s) + (2 if " " in s else 0) + (1 if clean_tags else 0)
-        if total + cost > max_total_chars:
-            break
-        clean_tags.append(s)
-        total += cost
-    return clean_tags
-
-
-def _pq_upload_media(file_path, content_type, headers):
-    """Upload video (up to 4 GB via signed storage URL) or image to PublishQ media API."""
-    file_size = os.path.getsize(file_path)
-    filename = os.path.basename(file_path)
-    base = "https://publishq.com/api/v1"
-
-    if content_type.startswith("video/") or file_size > 20 * 1024 * 1024:
-        init_res = requests.post(
-            f"{base}/media/uploads",
-            headers={**headers, "Content-Type": "application/json"},
-            json={"filename": filename, "contentType": content_type, "fileSize": file_size},
-            timeout=60,
-        )
-        if init_res.status_code in (200, 201):
-            init_data = init_res.json()
-            media_id = init_data.get("id") or init_data.get("mediaId") or (init_data.get("data") or {}).get("id")
-            upload_url = init_data.get("uploadUrl") or (init_data.get("data") or {}).get("uploadUrl")
-            if media_id and upload_url:
-                print(f" - Streaming {filename} ({file_size / (1024 * 1024):.1f} MB) to PublishQ storage...")
-                with open(file_path, "rb") as f:
-                    put_res = requests.put(
-                        upload_url,
-                        data=f,
-                        headers={"Content-Type": content_type},
-                        timeout=1800,
-                    )
-                    if put_res.status_code not in (200, 201, 204):
-                        raise Exception(f"PublishQ storage PUT failed ({put_res.status_code}): {put_res.text[:200]}")
-                return media_id
-        if file_size > 95 * 1024 * 1024:
-            raise Exception(f"PublishQ /media/uploads failed ({init_res.status_code}): {init_res.text[:250]}")
-
-    with open(file_path, "rb") as f:
-        res = requests.post(
-            f"{base}/media",
-            headers=headers,
-            files={"file": (filename, f, content_type)},
-            timeout=600,
-        )
-    if res.status_code not in (200, 201):
-        raise Exception(f"PublishQ media upload failed ({res.status_code}): {res.text[:250]}")
-    data = res.json()
-    media_id = data.get("id") or data.get("mediaId") or (data.get("data") or {}).get("id")
-    if not media_id:
-        raise Exception(f"PublishQ media upload returned no id: {str(data)[:200]}")
-    return media_id
-
-
-def upload_to_publishq(video_path, thumb_path, yt_title, yt_desc, yt_tags):
-    if not PUBLISHQ_API_KEY:
-        print("PUBLISHQ_API_KEY not set — skipping PublishQ YouTube upload.")
-        return None
-
-    print("Uploading long video to YouTube via PublishQ API...")
-    base = "https://publishq.com/api/v1"
-    headers = {"Authorization": f"Bearer {PUBLISHQ_API_KEY}"}
-
-    account_id = PUBLISHQ_ACCOUNT_ID
-    if not account_id:
-        acc_res = requests.get(f"{base}/accounts", headers=headers, params={"platform": "YOUTUBE"}, timeout=30)
-        if acc_res.status_code != 200:
-            raise Exception(f"PublishQ /accounts failed ({acc_res.status_code}): {acc_res.text[:250]}")
-        acc_json = acc_res.json()
-        accounts = acc_json.get("accounts") if isinstance(acc_json, dict) else acc_json
-        if not accounts and isinstance(acc_json, dict):
-            accounts = acc_json.get("data") or []
-        yt_acc = next(
-            (a for a in (accounts or []) if str(a.get("platform", "")).upper() == "YOUTUBE"),
-            (accounts[0] if accounts else None),
-        )
-        if not yt_acc or not yt_acc.get("id"):
-            raise Exception("No connected YouTube channel found in PublishQ! Connect YouTube under All Accounts.")
-        account_id = yt_acc["id"]
-        print(f" - PublishQ YouTube channel: {yt_acc.get('platformName') or yt_acc.get('platformUsername') or account_id}")
-
-    video_media_id = _pq_upload_media(video_path, "video/mp4", headers)
-    thumb_media_id = None
-    if thumb_path and os.path.exists(thumb_path):
-        try:
-            thumb_media_id = _pq_upload_media(thumb_path, "image/jpeg", headers)
-            print(" - Custom thumbnail uploaded to PublishQ!")
-        except Exception as te:
-            print(f"PublishQ thumbnail upload note (video will still publish): {str(te)[:140]}")
-
-    safe_title = _sanitize_youtube_text(yt_title, 99)
-    safe_desc = _sanitize_youtube_text(yt_desc, 4950)
-    yt_settings = {
-        "description": safe_desc,
-        "privacyStatus": YOUTUBE_PRIVACY or "public",
-        "categoryId": YOUTUBE_CATEGORY_ID or "24",
-        "tags": _pq_trim_tags(yt_tags),
-        "madeForKids": False,
-    }
-    if thumb_media_id:
-        yt_settings["thumbnailMediaId"] = thumb_media_id
-
-    payload = {
-        "content": safe_title,
-        "mediaIds": [video_media_id],
-        "accounts": [
-            {
-                "accountId": account_id,
-                "platformSpecificSettings": yt_settings,
-            }
-        ],
-        "publishNow": True,
-    }
-    post_res = requests.post(
-        f"{base}/posts",
-        headers={**headers, "Content-Type": "application/json"},
-        json=payload,
-        timeout=120,
-    )
-    if post_res.status_code not in (200, 201, 202):
-        raise Exception(f"PublishQ /posts failed ({post_res.status_code}): {post_res.text[:300]}")
-
-    post_data = post_res.json()
-    post_id = post_data.get("id") or (post_data.get("data") or {}).get("id") or "created"
-    print(f"PublishQ YouTube upload triggered successfully! Post ID: {post_id}")
-    return post_id
-
-
-# ==================================================================
-# Publisher 3: YouTube Data API v3 (Optional Direct Long Video Upload)
+# Publisher 2: YouTube Data API v3 (Direct Long Video Upload)
 # ==================================================================
 def upload_to_youtube_v3(video_path, thumb_path, yt_title, yt_desc, yt_tags):
     if not (YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN):
-        print("YouTube Data API v3 credentials not set — skipping direct YouTube API upload.")
+        print("YouTube Data API v3 credentials not set — skipping YouTube upload.")
         return None
     if not HAS_YOUTUBE_API:
         raise Exception("google-api-python-client / google-auth not installed.")
@@ -3097,7 +2648,6 @@ def upload_to_youtube_v3(video_path, thumb_path, yt_title, yt_desc, yt_tags):
     )
     creds.refresh(GoogleAuthRequest())
     youtube = google_build("youtube", "v3", credentials=creds)
-
     body = {
         "snippet": {
             "title": yt_title[:100],
@@ -3121,7 +2671,6 @@ def upload_to_youtube_v3(video_path, thumb_path, yt_title, yt_desc, yt_tags):
 
     uploaded_id = response.get("id")
     print(f"YouTube upload complete! Watch URL: https://www.youtube.com/watch?v={uploaded_id}")
-
     if uploaded_id and os.path.exists(thumb_path):
         try:
             youtube.thumbnails().set(
@@ -3137,15 +2686,16 @@ def upload_to_youtube_v3(video_path, thumb_path, yt_title, yt_desc, yt_tags):
 # ==================================================================
 # Pipeline Runner & Self-Test
 # ==================================================================
-def process(vid, skip_upload=False):
+def process(vid, skip_upload=False, enable_review=True):
     with tempfile.TemporaryDirectory() as wd:
         prepare_cookies_file(wd)
         src = os.path.join(wd, "in.mp4")
         orig_title = download_video(vid, src)
         out = os.path.join(wd, "out.mp4")
         thumb = os.path.join(wd, "thumb.jpg")
-
-        story_context = final_edit(vid, src, out, wd, title=orig_title) or ""
+        story_context = final_edit(
+            vid, src, out, wd, title=orig_title, enable_review=enable_review
+        ) or ""
         yt_title, yt_desc, yt_tags, thumb_hook = generate_youtube_metadata(
             orig_title, story_context=story_context
         )
@@ -3157,7 +2707,6 @@ def process(vid, skip_upload=False):
             thumb_hook=thumb_hook,
             story_context=story_context,
         )
-
         if skip_upload:
             local_out = f"output_{vid}.mp4"
             shutil.copy2(out, local_out)
@@ -3165,36 +2714,37 @@ def process(vid, skip_upload=False):
             return
 
         sent_tg = False
-        sent_pq = None
         sent_yt = None
         if TELEGRAM_CHAT_ID:
             sent_tg = upload_to_telegram(out, thumb, yt_title, yt_desc, vid)
-        if PUBLISHQ_API_KEY:
-            sent_pq = upload_to_publishq(out, thumb, yt_title, yt_desc, yt_tags)
-        elif YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN:
+        if YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN:
             sent_yt = upload_to_youtube_v3(out, thumb, yt_title, yt_desc, yt_tags)
-
-        if not sent_tg and not sent_pq and not sent_yt:
+        if not sent_tg and not sent_yt:
             raise Exception(
-                "No upload destination configured! Set PUBLISHQ_API_KEY, Telegram secrets, and/or YouTube Data API v3 secrets."
+                "No upload destination configured! Set Telegram secrets and/or YouTube Data API v3 secrets."
             )
 
 
 def run_self_test(output_video_path="test_output.mp4"):
-    print("Running end-to-end offline self-test (3-Pass Continuity + Cold-Open Hook + SFX)...")
+    print("Running end-to-end offline self-test...")
     with tempfile.TemporaryDirectory() as wd:
         src = os.path.join(wd, "sample_in.mp4")
         run(
             [
-                "ffmpeg", "-y",
-                "-f", "lavfi", "-i", "testsrc=duration=10:size=1280x720:rate=30",
+                "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=duration=10:size=1280x720:rate=30",
                 "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
-                src,
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", src,
             ],
             timeout=120,
         )
-        final_edit("SELFTEST001", src, output_video_path, wd, title="SCP-096 Story Continuity Test")
+        final_edit(
+            "SELFTEST001",
+            src,
+            output_video_path,
+            wd,
+            title="SCP-096 Gemini TTS Test",
+            enable_review=False,
+        )
         dur = media_duration(output_video_path)
         size_kb = os.path.getsize(output_video_path) / 1024.0
         print(f"Self-test passed! Output: {output_video_path} ({dur:.2f}s, {size_kb:.1f} KB)")
@@ -3204,10 +2754,9 @@ def main():
     if "--test" in sys.argv:
         run_self_test()
         return
-
     skip_upload = "--no-upload" in sys.argv
+    enable_review = "--no-review" not in sys.argv
     prepare_cookies_file()
-
     if not os.path.exists("done.txt"):
         open("done.txt", "w", encoding="utf-8").close()
     with open("done.txt", encoding="utf-8") as f:
@@ -3225,7 +2774,7 @@ def main():
         if success_count >= PER_RUN:
             break
         try:
-            process(vid, skip_upload=skip_upload)
+            process(vid, skip_upload=skip_upload, enable_review=enable_review)
             with open("done.txt", "a", encoding="utf-8") as f:
                 f.write(vid + "\n")
             print(f"{vid} සාර්ථකව අවසන් කරන ලදී!")
