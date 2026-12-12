@@ -172,7 +172,7 @@ VOICE_PITCH = os.getenv("TTS_PITCH", "-1Hz").strip()
 VOICE_RATE = os.getenv("TTS_RATE", "-3%").strip()
 SPOOKY_AUDIO_FX = os.getenv("SPOOKY_AUDIO_FX", "true").lower() == "true"
 ADD_DARK_AMBIENCE = os.getenv("ADD_DARK_AMBIENCE", "true").lower() == "true"
-BGM_FILE = os.getenv("BGM_FILE", "bgm.mp3").strip()        # Put bgm.mp3 (or bgm.wav) in your GitHub repo root!
+BGM_FILE = os.getenv("BGM_FILE", "bgm(11).mp3").strip()        # Put bgm.mp3 (or bgm.wav) in your GitHub repo root!
 BGM_YOUTUBE_URL = os.getenv("BGM_YOUTUBE_URL", "https://www.youtube.com/watch?v=MzqTs315WAM").strip()  # Auto-fetch No-Copyright Horror BGM from YouTube
 BGM_URL = os.getenv("BGM_URL", "").strip()                 # Optional direct MP3/WAV download URL for background music
 BGM_VOLUME = float(os.getenv("BGM_VOLUME", "0.14"))        # Clean narrator-to-BGM balance (0.10 - 0.22 recommended)
