@@ -13,7 +13,7 @@ import tempfile
 import subprocess
 import xml.etree.ElementTree as ET
 import requests
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 # Ensure live unbuffered logs on GitHub Actions
 if hasattr(sys.stdout, "reconfigure"):
@@ -172,6 +172,11 @@ VOICE_PITCH = os.getenv("TTS_PITCH", "-1Hz").strip()
 VOICE_RATE = os.getenv("TTS_RATE", "-3%").strip()
 SPOOKY_AUDIO_FX = os.getenv("SPOOKY_AUDIO_FX", "true").lower() == "true"
 ADD_DARK_AMBIENCE = os.getenv("ADD_DARK_AMBIENCE", "true").lower() == "true"
+BGM_FILE = os.getenv("BGM_FILE", "bgm.mp3").strip()        # Put bgm.mp3 (or bgm.wav) in your GitHub repo root!
+BGM_YOUTUBE_URL = os.getenv("BGM_YOUTUBE_URL", "https://www.youtube.com/watch?v=MzqTs315WAM").strip()  # Auto-fetch No-Copyright Horror BGM from YouTube
+BGM_URL = os.getenv("BGM_URL", "").strip()                 # Optional direct MP3/WAV download URL for background music
+BGM_VOLUME = float(os.getenv("BGM_VOLUME", "0.14"))        # Clean narrator-to-BGM balance (0.10 - 0.22 recommended)
+BGM_DUCKING = os.getenv("BGM_DUCKING", "true").lower() == "true"  # Auto-duck music slightly while narrator speaks
 WORDS_PER_SECOND = float(os.getenv("WORDS_PER_SECOND", "2.25"))
 
 INTRO_TEXT = os.getenv(
@@ -1878,35 +1883,37 @@ def _is_generic_hook(text):
     return any(b in t for b in _BANNED_GENERIC_HOOKS)
 
 
+def _strip_scp_words(text):
+    t = re.sub(r"\bSCP[\s\-]*\d*\b", "", text or "", flags=re.IGNORECASE)
+    t = re.sub(r"එස්\s*සී\s*පී[\s\u0D80-\u0DFF0-9\-]*", "", t)
+    return re.sub(r"\s+", " ", t).strip(" |-:,.")
+
+
 def generate_viral_thumbnail_caption(orig_title, story_context=""):
     """
-    Generate a 100% unique, video-specific, high-CTR Sinhala YouTube thumbnail hook (3-5 words)
-    tailored strictly to THIS video's actual SCP anomaly, creature, disease, or twist.
-    Never reuses generic filler sentences across videos.
+    Generate a 100% unique, video-specific 2-part Sinhala thumbnail hook pair
+    ('MAIN_HOOK || TAPE_HOOK') tailored strictly to THIS video's plot —
+    with ZERO 'SCP' text, ZERO English letters, and ZERO generic repeated phrases.
     """
     context_snip = (story_context or "").strip()[:2400]
     sys_prompt = (
-        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය Horror / SCP Mystery YouTube නාලිකාවක "
-        "(Dark Files LK / SN Studio වැනි) ප්‍රධාන Thumbnail Copywriter කෙනෙකි.\n"
-        "ලබා දී ඇති වීඩියෝවේ මාතෘකාව සහ සම්පූර්ණ කතාව හොඳින් කියවා, මේ වීඩියෝවටම විතරක් අදාළ වෙන "
-        "අතිශය කුතුහලය අවුස්සන සිංහල Thumbnail Caption 3ක් නිර්මාණය කරන්න.\n\n"
+        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය Horror / Mystery YouTube නාලිකාවක "
+        "ප්‍රධාන Thumbnail Copywriter කෙනෙකි.\n"
+        "ලබා දී ඇති වීඩියෝවේ මාතෘකාව සහ කතාව හොඳින් කියවා, මේ වීඩියෝවටම විතරක් අදාළ වෙන "
+        "කොටස් 2ක සිංහල Thumbnail Text එකක් නිර්මාණය කරන්න:\n"
+        "  1) MAIN: උඩින් ලොකුවට දාන වචන 3-4ක තියුණු භයානක ශීර්ෂය (උදා: 'මිනිස්සු මරන මාරාන්තික වැල!')\n"
+        "  2) TAPE: යටින් කහ පැහැති අනතුරු පටියේ දාන වචන 3-4ක කුතුහලය අවුස්සන පේළිය (උදා: 'කැලෑවේ බිහිසුණු රහස!')\n\n"
         "දැඩි නීති:\n"
-        "1. කතාවේ තියෙන ඇත්තම දේ (උදා: දිලීර ආසාදනය, ෆ්‍රිජ් එකේ චිත්‍ර, යක්ෂ ගිවිසුම, රෑ හීනේ, කණ්ණාඩිය, මුහුදු රකුසා) "
-        "කෙළින්ම Caption එක ඇතුළේ තියෙන්නම ඕනේ!\n"
-        "2. කිසිම විටෙක 'මේ භයානක සත්‍යය දැනගත්තොත් පුදුම වෙයි', 'ඇඟ හිරිවැටෙනවා', 'භයානක අභිරහස් කතාව' "
-        "වගේ පොදු වාක්‍ය ලියන්න එපා!\n"
-        "3. හැම Caption එකක්ම වචන 3 සිට 5 දක්වා ඉතා කෙටි, ෆෝන් එකෙන් තත්පරයෙන් කියවන්න පුළුවන් "
-        "ස්වභාවික කථන සිංහල වාක්‍යයක් විය යුතුයි (උපරිම අකුරු 36).\n"
-        "4. ඉංග්‍රීසි අකුරු, SCP අංක, ඉමෝජි, අංක (1., 2.), හෝ උදෘත පාඨ (\") කිසිවක් දාන්න එපා.\n"
-        "5. හොඳම Caption 3 පේළි 3කට පමණක් ලියන්න."
+        "1. කිසිම තැනක 'SCP' හෝ 'එස් සී පී' හෝ ඉංග්‍රීසි අකුරු හෝ ඉලක්කම් දාන්න එපා!\n"
+        "2. කතාවේ තියෙන ඇත්තම දේ (වැල, දිලීරය, ෆ්‍රිජ් එක, හීනේ, කණ්ණාඩිය, රකුසා ආදිය) කෙළින්ම සඳහන් කරන්න.\n"
+        "3. 'මේ භයානක සත්‍යය දැනගත්තොත් පුදුම වෙයි', 'ඇඟ හිරිවැටෙනවා' වගේ පොදු වාක්‍ය තහනම්!\n"
+        "4. ප්‍රතිදානය හරියටම මේ ආකෘතියෙන් එක පේළියකින් පමණක් දෙන්න:\n"
+        "   MAIN_TEXT || TAPE_TEXT"
     )
     user_prompt = f"Original Video Title: {orig_title}\n"
     if context_snip:
         user_prompt += f"\nVideo Story Summary:\n{context_snip}\n"
-    user_prompt += (
-        "\nWrite 3 unique, super-attractive, video-specific 3-5 word Sinhala thumbnail captions "
-        "(one per line, pure Sinhala only):"
-    )
+    user_prompt += "\nOutput ONLY one line in exact format: MAIN_TEXT || TAPE_TEXT (pure Sinhala, ZERO 'SCP'):"
 
     for attempt in range(3):
         try:
@@ -1917,27 +1924,22 @@ def generate_viral_thumbnail_caption(orig_title, story_context=""):
             else:
                 raw = ai_generate(sys_prompt, user_prompt, max_tokens=1024)
 
-            candidates = []
             for ln in (raw or "").splitlines():
                 s = re.sub(r"^\s*[\d\-\*\•\)\.]+\s*", "", ln).strip()
-                s = _clean_thumb_caption(s)
-                w_cnt = len(s.split())
-                if not _is_generic_hook(s) and 2 <= w_cnt <= 6:
-                    if len(s) > 42:
-                        s = " ".join(s.split()[:5]).rstrip(",.;:-")
-                    candidates.append(s)
-
-            if candidates:
-                best = sorted(
-                    candidates,
-                    key=lambda x: (
-                        0 if 3 <= len(x.split()) <= 5 else 1,
-                        0 if len(x) <= 34 else 1,
-                        abs(len(x) - 26),
-                    ),
-                )[0]
-                print(f"Generated Video-Specific Thumbnail Caption: {best}")
-                return best
+                if "||" in s:
+                    p1, p2 = s.split("||", 1)
+                    p1 = _strip_scp_words(_clean_thumb_caption(re.sub(r"^MAIN\s*[:\-]\s*", "", p1, flags=re.I)))
+                    p2 = _strip_scp_words(_clean_thumb_caption(re.sub(r"^TAPE\s*[:\-]\s*", "", p2, flags=re.I)))
+                    if not _is_generic_hook(p1) and 2 <= len(p1.split()) <= 5:
+                        if len(p1) > 36:
+                            p1 = " ".join(p1.split()[:4]).rstrip(",.;:-")
+                        if _is_generic_hook(p2) or not (2 <= len(p2.split()) <= 5):
+                            p2 = "අභිරහස් බිහිසුණු සත්‍යය!"
+                        elif len(p2) > 34:
+                            p2 = " ".join(p2.split()[:4]).rstrip(",.;:-")
+                        combined = f"{p1} || {p2}"
+                        print(f"Generated Video-Specific Thumbnail Texts: {combined}")
+                        return combined
         except Exception as e:
             print(f"Thumbnail caption AI attempt {attempt + 1} note: {str(e)[:140]}")
 
@@ -1946,12 +1948,13 @@ def generate_viral_thumbnail_caption(orig_title, story_context=""):
         for s in sents:
             if any(skip in s for skip in ("අද අපි කතා කරන්න", "සබ්ස්ක්‍රයිබ්")):
                 continue
-            words = _clean_thumb_caption(s).split()
+            words = _strip_scp_words(_clean_thumb_caption(s)).split()
             if len(words) >= 3:
                 dyn = " ".join(words[:4]).rstrip(",.;:-") + "!"
                 if not _is_generic_hook(dyn):
-                    print(f"Extracted Dynamic Story Thumbnail Caption: {dyn}")
-                    return dyn
+                    combined = f"{dyn} || අභිරහස් බිහිසුණු රහස!"
+                    print(f"Extracted Dynamic Story Thumbnail Texts: {combined}")
+                    return combined
     return ""
 
 
@@ -1959,31 +1962,32 @@ def generate_youtube_metadata(orig_title, story_context=""):
     scp_top, scp_num = _extract_scp_code(orig_title, "")
     scp_tag = f"{scp_top}-{scp_num}" if scp_num != "FILE" else "SCP"
     dedicated_hook = generate_viral_thumbnail_caption(orig_title, story_context=story_context)
-    fallback_hook = dedicated_hook or f"{scp_tag} රහස හෙළිවුණා!"
-    fallback_title = _sanitize_youtube_text(f"{fallback_hook} | {scp_tag} සිංහල කතාව", 95)
+    main_only = dedicated_hook.split("||")[0].strip() if "||" in dedicated_hook else dedicated_hook
+    fallback_hook = dedicated_hook or "මාරාන්තික අභිරහස් රහස! || ඇසින් දුටු බිහිසුණු සත්‍යය!"
+    fallback_title = _sanitize_youtube_text(f"{main_only or 'මාරාන්තික අභිරහස් රහස!'} | සිංහල භයානක කතාව", 95)
     fallback_desc = _sanitize_youtube_text(
-        f"{fallback_hook}\n\n"
+        f"{main_only or 'මාරාන්තික අභිරහස් රහස!'}\n\n"
         f"මුල් මාතෘකාව: {orig_title}\n"
         "මෙම භයානක අභිරහස් කතාව අවසානය තෙක්ම බලන්න!\n"
         "තවත් මෙවැනි අභිරහස් හා භයානක කතා සඳහා Dark Files LK Subscribe කරන්න.\n\n"
-        "#DarkFilesLK #SCPSinhala #SinhalaHorror #Mystery #HorrorStory #SriLanka",
+        "#DarkFilesLK #SinhalaHorror #Mystery #HorrorStory #SriLanka",
         4800,
     )
-    fallback_tags = ["Dark Files LK", "SCP Sinhala", "Sinhala Horror", scp_tag, "Mystery", "Sri Lanka"]
+    fallback_tags = ["Dark Files LK", "Sinhala Horror", "Mystery", "Horror Story", "Sri Lanka"]
 
     sys_prompt = (
-        "You are a viral Sri Lankan Sinhala Horror & SCP YouTube strategist (like SN Studio / Dark Files LK).\n"
-        "Given an English SCP video title and its story summary, create a high-CTR, curiosity-gap SINHALA title, "
-        "thumbnail hook, description, and tags specifically about THIS video's exact anomaly and events.\n"
+        "You are a viral Sri Lankan Sinhala Horror & Mystery YouTube strategist (like Dark Files LK / SN Studio).\n"
+        "Given an English horror/mystery video title and its story summary, create a high-CTR, curiosity-gap SINHALA title, "
+        "2-part thumbnail hook, description, and tags specifically about THIS video's exact events.\n"
         "STRICT RULES:\n"
-        "1. 'title' MUST start with an irresistible, scary, video-specific SINHALA sentence (in Sinhala script!) "
-        "and end with ' | SCP-XXX'. NEVER start with English words, NEVER use emojis at the start, keep under 85 characters.\n"
-        "2. 'thumb_hook' MUST be a short, shocking 3-to-5 word SINHALA curiosity hook specific to THIS video's exact monster/curse/phenomenon "
-        "(pure Sinhala script, NO English words, NO emojis, max 36 characters, NEVER generic filler).\n"
-        "3. 'description' MUST be a 3-4 line engaging Sinhala description based on the video + 8 hashtags (#DarkFilesLK #SCPSinhala ...).\n"
+        "1. 'title' MUST be an irresistible, scary, video-specific SINHALA sentence (in Sinhala script!). "
+        "NEVER start with English words, NEVER use emojis at the start, keep under 85 characters.\n"
+        "2. 'thumb_hook' MUST be in exact format 'MAIN_HOOK || TAPE_HOOK' where MAIN_HOOK is 3-4 words and TAPE_HOOK is 3-4 words "
+        "(100% pure Sinhala script, STRICTLY NO 'SCP' word, NO English letters, NO digits, NO emojis, NEVER generic filler).\n"
+        "3. 'description' MUST be a 3-4 line engaging Sinhala description based on the video + 8 hashtags (#DarkFilesLK #SinhalaHorror ...).\n"
         '4. Return ONLY valid JSON: {"title": "...", "thumb_hook": "...", "description": "...", "tags": [...]}'
     )
-    user_msg = f"Original English SCP title: {orig_title}"
+    user_msg = f"Original English title: {orig_title}"
     if story_context:
         user_msg += f"\n\nVideo Story Summary:\n{story_context[:2000]}"
 
@@ -1992,19 +1996,19 @@ def generate_youtube_metadata(orig_title, story_context=""):
         m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
         parsed = json.loads(m.group(0) if m else raw)
         raw_title = re.sub(r"^[\W_]+", "", _sanitize_youtube_text(parsed.get("title") or "", 95)).strip()
-        raw_hook = _clean_thumb_caption(_sanitize_youtube_text(parsed.get("thumb_hook") or "", 60))
+        raw_hook = _sanitize_youtube_text(parsed.get("thumb_hook") or "", 90)
         yt_desc = _sanitize_youtube_text(parsed.get("description") or fallback_desc, 4800)
         yt_tags = [str(t)[:30] for t in (parsed.get("tags") or fallback_tags)[:10] if str(t).strip()]
         yt_title = raw_title if _has_sinhala(raw_title) else fallback_title
-        if scp_tag not in yt_title and len(yt_title) + len(scp_tag) + 3 <= 98:
-            yt_title = f"{yt_title} | {scp_tag}"
-        if dedicated_hook and not _is_generic_hook(dedicated_hook):
+        if dedicated_hook and not _is_generic_hook(dedicated_hook.split("||")[0]):
             thumb_hook = dedicated_hook
-        elif raw_hook and not _is_generic_hook(raw_hook):
-            thumb_hook = raw_hook
+        elif raw_hook and "||" in raw_hook and not _is_generic_hook(raw_hook.split("||")[0]):
+            p1, p2 = raw_hook.split("||", 1)
+            thumb_hook = f"{_strip_scp_words(_clean_thumb_caption(p1))} || {_strip_scp_words(_clean_thumb_caption(p2))}"
         else:
-            title_part = _clean_thumb_caption(yt_title.split("|")[0].strip())
-            thumb_hook = " ".join(title_part.split()[:5]) if _has_sinhala(title_part) else fallback_hook
+            title_part = _strip_scp_words(_clean_thumb_caption(yt_title.split("|")[0].strip()))
+            t_main = " ".join(title_part.split()[:4]) if _has_sinhala(title_part) else "මාරාන්තික අභිරහස් රහස!"
+            thumb_hook = f"{t_main} || අභිරහස් බිහිසුණු සත්‍යය!"
         print(f"Generated Sinhala Title: {yt_title}")
         print(f"Final Thumbnail Hook: {thumb_hook}")
         return yt_title, yt_desc, (yt_tags or fallback_tags), thumb_hook
@@ -2127,6 +2131,115 @@ def _render_speed_balanced_video_part(
     )
 
 
+def _download_youtube_bgm(yt_url, out_mp3, wd):
+    """
+    Download audio-only No-Copyright BGM from a YouTube URL (e.g. SCP-x7x Horror)
+    using yt-dlp + FFmpeg so the user never has to manually upload bgm.mp3.
+    """
+    if not yt_url:
+        return None
+    vid = extract_video_id(yt_url)
+    target_url = f"https://www.youtube.com/watch?v={vid}" if vid else yt_url
+    if not HAS_YTDLP:
+        return None
+
+    ensure_cloud_bypass_env()
+    print(f"Downloading YouTube background music ({vid or target_url})...")
+    raw_base = os.path.join(wd, "yt_bgm_raw")
+    client_strategies = [
+        (["tv_downgraded", "web_embedded"], False, True),
+        (["android_vr", "tv_downgraded"], False, True),
+        (["mweb", "tv_downgraded"], True, False),
+        (["ios"], False, True),
+    ]
+    for client, use_cookies, skip_webpage in client_strategies:
+        for old_f in glob.glob(raw_base + "*"):
+            try:
+                os.remove(old_f)
+            except Exception:
+                pass
+        ext_args = {"player_client": client}
+        if skip_webpage:
+            ext_args["player_skip"] = ["webpage"]
+        opts = {
+            "format": "ba[ext=m4a]/ba/b[height<=360]/b",
+            "outtmpl": raw_base + ".%(ext)s",
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "nocheckcertificate": True,
+            "geo_bypass": True,
+            "force_ipv4": True,
+            "retries": 2,
+            "socket_timeout": 15,
+            "extractor_args": {"youtube": ext_args},
+        }
+        if WARP_PROXY:
+            opts["proxy"] = WARP_PROXY
+        if use_cookies and _TEMP_COOKIE_PATH and os.path.exists(_TEMP_COOKIE_PATH):
+            opts["cookiefile"] = _TEMP_COOKIE_PATH
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.extract_info(target_url, download=True)
+            dl_files = [f for f in glob.glob(raw_base + ".*") if not f.endswith((".part", ".ytdl"))]
+            if dl_files:
+                run(
+                    [
+                        "ffmpeg", "-y", "-i", dl_files[0], "-vn",
+                        "-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "192k",
+                        out_mp3,
+                    ],
+                    timeout=180,
+                )
+                if os.path.exists(out_mp3) and media_duration(out_mp3) > 5.0:
+                    print(f"YouTube BGM ready ({media_duration(out_mp3):.1f}s)!")
+                    return out_mp3
+        except Exception as e:
+            print(f"YouTube BGM download ({client}) note: {str(e)[:120]}")
+    return None
+
+
+def _resolve_bgm_file(wd):
+    """
+    Locate background music in priority order:
+    1. Local bgm.mp3 / bgm.wav in repo (or BGM_FILE)
+    2. Direct MP3/WAV from BGM_URL (if set)
+    3. Auto-download from BGM_YOUTUBE_URL (defaults to SCP-x7x Horror No-Copyright)
+    """
+    candidates = []
+    if BGM_FILE:
+        candidates.append(BGM_FILE)
+    for name in ("bgm.mp3", "bgm.wav", "bgm.m4a", "bgm.ogg", "background.mp3"):
+        candidates.append(name)
+        candidates.append(os.path.join("assets", name))
+    for c in candidates:
+        if c and os.path.isfile(c) and os.path.getsize(c) > 4096:
+            return os.path.abspath(c)
+
+    if BGM_URL:
+        dl_path = os.path.join(wd, "custom_bgm_dl.audio")
+        try:
+            r = requests.get(BGM_URL, timeout=45, stream=True)
+            if r.status_code == 200:
+                with open(dl_path, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=65536):
+                        if chunk:
+                            f.write(chunk)
+                if os.path.getsize(dl_path) > 4096 and media_duration(dl_path) > 1.0:
+                    print("Downloaded custom BGM from BGM_URL!")
+                    return dl_path
+        except Exception as e:
+            print(f"BGM_URL download warning: {str(e)[:120]}")
+
+    if BGM_YOUTUBE_URL:
+        yt_bgm_mp3 = os.path.join(wd, "yt_bgm.mp3")
+        got = _download_youtube_bgm(BGM_YOUTUBE_URL, yt_bgm_mp3, wd)
+        if got:
+            return got
+
+    return None
+
+
 def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
     valid = [p for p in audio_clips if os.path.exists(p) and media_duration(p) > 0.1]
     if not valid:
@@ -2154,7 +2267,68 @@ def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
         master_voice = cur
 
     total_voice_dur = media_duration(master_voice)
-    fade_out_st = max(total_voice_dur - 0.65, 0.1)
+    fade_out_st = max(total_voice_dur - 1.2, 0.1)
+    bgm_path = _resolve_bgm_file(wd)
+
+    if bgm_path:
+        bgm_vol = max(0.03, min(0.45, float(BGM_VOLUME)))
+        print(f"Mixing background music ({os.path.basename(bgm_path)}) at volume={bgm_vol:.2f} (ducking={BGM_DUCKING})...")
+        if BGM_DUCKING:
+            afilter = (
+                f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.22,asplit=2[v_main][v_sc];"
+                f"[1:a]aresample=44100,aformat=channel_layouts=stereo,"
+                f"highpass=f=45,lowpass=f=12000,equalizer=f=1800:t=q:w=1.2:g=-3.5,"
+                f"volume={bgm_vol:.3f},atrim=0:{total_voice_dur:.3f},asetpts=PTS-STARTPTS[bgm_pre];"
+                f"[bgm_pre][v_sc]sidechaincompress=threshold=0.025:ratio=3.2:attack=25:release=380:makeup=1.0[bgm_duck];"
+                f"[v_main][bgm_duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                f"afade=t=in:st=0:d=0.06,afade=t=out:st={fade_out_st:.3f}:d=1.2,"
+                f"alimiter=limit=0.95[aout]"
+            )
+        else:
+            afilter = (
+                f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.22[v_main];"
+                f"[1:a]aresample=44100,aformat=channel_layouts=stereo,"
+                f"highpass=f=45,lowpass=f=12000,equalizer=f=1800:t=q:w=1.2:g=-3.5,"
+                f"volume={bgm_vol:.3f},atrim=0:{total_voice_dur:.3f},asetpts=PTS-STARTPTS[bgm_clean];"
+                f"[v_main][bgm_clean]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                f"afade=t=in:st=0:d=0.06,afade=t=out:st={fade_out_st:.3f}:d=1.2,"
+                f"alimiter=limit=0.95[aout]"
+            )
+        af_script = os.path.join(wd, "master_audio_bgm.filter")
+        with open(af_script, "w", encoding="utf-8") as f:
+            f.write(afilter)
+        try:
+            run(
+                [
+                    "ffmpeg", "-y", "-i", master_voice,
+                    "-stream_loop", "-1", "-i", bgm_path,
+                    "-filter_complex_script", af_script,
+                    "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", out_aac,
+                ],
+                timeout=600,
+            )
+            return media_duration(out_aac)
+        except Exception as be:
+            print(f"BGM ducking filter fallback ({str(be)[:120]}), retrying simple BGM mix...")
+            simple_af = (
+                f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.22[v_main];"
+                f"[1:a]aresample=44100,aformat=channel_layouts=stereo,volume={bgm_vol:.3f},"
+                f"atrim=0:{total_voice_dur:.3f},asetpts=PTS-STARTPTS[bgm_s];"
+                f"[v_main][bgm_s]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                f"afade=t=in:st=0:d=0.06,afade=t=out:st={fade_out_st:.3f}:d=1.2,alimiter=limit=0.95[aout]"
+            )
+            with open(af_script, "w", encoding="utf-8") as f:
+                f.write(simple_af)
+            run(
+                [
+                    "ffmpeg", "-y", "-i", master_voice,
+                    "-stream_loop", "-1", "-i", bgm_path,
+                    "-filter_complex_script", af_script,
+                    "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", out_aac,
+                ],
+                timeout=600,
+            )
+            return media_duration(out_aac)
 
     if ADD_DARK_AMBIENCE:
         afilter = (
@@ -2305,49 +2479,50 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story", enable_review=True
 # ==================================================================
 def generate_cf_horror_bg(orig_title, out_path, story_context="", thumb_hook=""):
     """
-    Generate a 100% VIDEO-SPECIFIC, high-CTR 16:9 horror thumbnail artwork via Cloudflare Workers AI
-    (@cf/black-forest-labs/flux-1-schnell):
-    - Uses Gemini to read THIS video's exact title & story and design a vivid visual scene depicting
-      the ACTUAL SCP creature, curse, infection, or object (never a generic random skull!).
-    - Uses strict rule-of-thirds right-side framing with dark empty negative space on the left half
-      and native 16:9 dimensions (1024x576) so the subject is never awkwardly center-cropped.
+    Generate a 100% VIDEO-SPECIFIC, high-CTR 16:9 dark graphic-novel / horror movie poster
+    artwork via Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell):
+    - Depicts a terrified human/explorer shining a glowing flashlight at THIS video's exact
+      horror creature/anomaly/plant/entity on the RIGHT half of the frame.
+    - Clean dark misty negative space on the LEFT half for fiery Sinhala typography & hazard tape.
+    - STRICTLY ZERO 'SCP' logos, ZERO text, ZERO watermarks.
     """
     if not (CF_ACCOUNT_ID and CF_API_TOKEN):
         return False
 
-    clean_title = re.sub(r"\s+", " ", (orig_title or "SCP Horror Mystery")).strip()
+    clean_title = _strip_scp_words(re.sub(r"\s+", " ", (orig_title or "Dark Horror Mystery")).strip()) or "Dark Horror Mystery"
     story_snip = (story_context or "").strip()[:2000]
 
-    # Story-aware default fallback (uses the exact video title, never a generic robot skull)
     img_prompt = (
-        f"Ultra-detailed photorealistic cinematic horror movie poster scene depicting '{clean_title}', "
-        "rule-of-thirds composition with the main terrifying horror subject framed strictly on the RIGHT third of the frame, "
-        "dramatic glowing crimson and icy cyan rim lighting, eerie fog and deep pitch-black empty negative space filling the LEFT half for text, "
-        "hyper-detailed, high contrast, 16:9 widescreen, strictly no text, no letters, no logos, no watermarks"
+        f"Dark graphic novel horror movie poster illustration depicting '{clean_title}', "
+        "a terrified explorer shining a bright flashlight beam at the terrifying horror anomaly on the RIGHT half of the frame, "
+        "dramatic glowing neon green and fiery orange-red rim lighting, rich painterly comic-book horror detail, "
+        "deep dark foggy atmospheric background filling the LEFT half as clean empty space for text, "
+        "16:9 widescreen, strictly no text, no letters, no logos, no symbols, no watermarks"
     )
 
     art_director_sys = (
-        "You are an elite YouTube Horror Thumbnail Art Director (like Dr. Bob / MrBeast Horror / Dark Files).\n"
-        "Read the SCP video title and Sinhala story summary below, identify the EXACT unique monster, anomaly, "
-        "infection, cursed object, or terrifying scene in THIS specific video, and write ONE vivid English prompt "
-        "for FLUX image generation (45 to 70 words).\n\n"
-        "CRITICAL RULES:\n"
-        "1. Depict the ACTUAL subject of THIS story (e.g., if it is a fungal infection -> glowing bioluminescent parasitic fungi "
-        "and creeping spores spreading over a terrified hazmat-suited researcher; if it is a cursed fridge -> glowing blood-stained "
-        "vintage refrigerator door creaking open in a dark room; if it is a sea monster -> giant deep-sea leviathan emerging from dark abyss). "
-        "NEVER default to a generic metal robot or generic skull unless the story is literally about one!\n"
-        "2. COMPOSITION IS MANDATORY: Frame the main glowing, high-contrast horror subject on the RIGHT third of the widescreen frame "
-        "(medium shot, full head/object clearly visible, not cropped off), and keep the entire LEFT half as deep dark misty empty negative space for text.\n"
-        "3. Use dramatic vivid rim lighting (crimson red, toxic green, electric cyan, or eerie amber depending on the story) so it pops on mobile screens.\n"
-        "4. MUST end with: '16:9 widescreen, cinematic horror lighting, strictly no text, no letters, no watermarks'.\n"
-        "5. Output ONLY the English image prompt, nothing else."
+        "You are an elite YouTube Horror Thumbnail Illustrator & Art Director.\n"
+        "Read the video title and Sinhala story summary below, identify the EXACT unique monster, creature, "
+        "deadly plant, infection, cursed object, or terrifying danger in THIS specific video, and write ONE vivid "
+        "English prompt for FLUX image generation (50 to 75 words).\n\n"
+        "MANDATORY VISUAL STYLE (MATCH THIS EXACTLY):\n"
+        "1. Semi-realistic dark graphic-novel / painterly horror illustration style (high detail, vivid dramatic lighting, "
+        "terrified human explorer or victim shining a bright flashlight beam toward the terrifying anomaly/creature).\n"
+        "2. Depict the ACTUAL horror subject of THIS story (e.g., giant glowing thorny killer vines wrapping a panicked man in a dark jungle; "
+        "a terrified hazmat explorer shining a flashlight at a grotesque fleshy glowing fungal creature in a dark cave; "
+        "a cursed object or monster straight from the story). NEVER use a generic skull!\n"
+        "3. COMPOSITION IS MANDATORY: Place the terrified person + terrifying horror subject dynamically on the RIGHT half of the frame "
+        "(full dramatic action visible), and keep the ENTIRE LEFT HALF as dark, moody, misty empty space for bold headline text.\n"
+        "4. STRICTLY NO text, NO letters, NO 'SCP' text or logos, NO biohazard text, NO banners, NO watermarks.\n"
+        "5. MUST end with: 'dark painterly horror illustration, 16:9 widescreen, strictly no text, no letters, no logos, no watermarks'.\n"
+        "6. Output ONLY the English prompt."
     )
-    art_user = f"Video Title: {clean_title}\n"
+    art_user = f"Story Theme: {clean_title}\n"
     if thumb_hook:
         art_user += f"Thumbnail Hook Theme: {thumb_hook}\n"
     if story_snip:
-        art_user += f"Story Summary (read carefully to visualize the exact horror subject):\n{story_snip}\n"
-    art_user += "\nWrite ONLY the 100% story-specific English FLUX thumbnail prompt:"
+        art_user += f"Story Summary:\n{story_snip}\n"
+    art_user += "\nWrite ONLY the 100% story-specific English FLUX horror illustration prompt (ZERO SCP logos/text):"
 
     try:
         if GEMINI_API_KEYS:
@@ -2355,22 +2530,22 @@ def generate_cf_horror_bg(orig_title, out_path, story_context="", thumb_hook="")
         else:
             ai_p = ai_generate(art_director_sys, art_user, max_tokens=1024)
         ai_p = (ai_p or "").strip().strip("\"'`")
+        ai_p = re.sub(r"\bSCP[\s\-]*\d*\b", "mysterious horror anomaly", ai_p, flags=re.IGNORECASE)
         if ai_p and len(ai_p) > 30:
             if "no text" not in ai_p.lower():
-                ai_p += ", 16:9 widescreen, strictly no text, no letters, no watermarks"
+                ai_p += ", dark painterly horror illustration, 16:9 widescreen, strictly no text, no letters, no logos, no watermarks"
             img_prompt = ai_p
-            print(f"Story-Specific Thumbnail Visual Prompt: {img_prompt[:180]}...")
+            print(f"Story-Specific Horror Illustration Prompt: {img_prompt[:180]}...")
     except Exception as e:
-        print(f"Thumbnail visual prompt AI note ({str(e)[:120]}), using title-based prompt.")
+        print(f"Thumbnail visual prompt AI note ({str(e)[:120]}), using theme-based prompt.")
 
-    print("Generating story-specific AI horror thumbnail via Cloudflare Workers AI (flux-1-schnell)...")
+    print("Generating story-specific horror illustration via Cloudflare Workers AI (flux-1-schnell)...")
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{CF_IMAGE_MODEL}"
     headers = {
         "Authorization": f"Bearer {CF_API_TOKEN}",
         "Content-Type": "application/json",
     }
 
-    # Try native 16:9 (1024x576, multiples of 64) at max quality steps=8 first; fallback to default payload if rejected
     payload_options = [
         {"prompt": img_prompt[:1800], "steps": 8, "width": 1024, "height": 576},
         {"prompt": img_prompt[:1800], "steps": 8},
@@ -2404,7 +2579,7 @@ def generate_cf_horror_bg(orig_title, out_path, story_context="", thumb_hook="")
                 top = (nh - th) // 2
                 im = im.crop((left, top, left + tw, top + th))
                 im.save(out_path, "JPEG", quality=94)
-                print(f"Cloudflare AI story-specific horror background generated ({im.width}x{im.height})!")
+                print(f"Cloudflare AI horror illustration generated ({im.width}x{im.height})!")
                 return True
             finally:
                 if os.path.exists(tmp_raw):
@@ -2431,55 +2606,6 @@ def _split_balanced_two_lines(draw, text, si_font, en_font):
             best_score = score
             best_pair = [l1, l2]
     return best_pair or [text.strip()]
-
-
-def _split_balanced_three_lines(draw, text, si_font, en_font):
-    words = (text or "").split()
-    if len(words) <= 2:
-        return _split_balanced_two_lines(draw, text, si_font, en_font)
-    best_triple = None
-    best_score = float("inf")
-    for i in range(1, len(words) - 1):
-        for j in range(i + 1, len(words)):
-            l1 = " ".join(words[:i])
-            l2 = " ".join(words[i:j])
-            l3 = " ".join(words[j:])
-            ws = [
-                _measure_mixed_width(draw, l1, si_font, en_font),
-                _measure_mixed_width(draw, l2, si_font, en_font),
-                _measure_mixed_width(draw, l3, si_font, en_font),
-            ]
-            # Penalize tiny 1-word orphans slightly so lines stay visually balanced
-            orphan_pen = 65 if (len(l3.split()) == 1 and len(words) >= 5) else 0
-            score = max(ws) + (max(ws) - min(ws)) * 0.45 + orphan_pen
-            if score < best_score:
-                best_score = score
-                best_triple = [l1, l2, l3]
-    return best_triple or _split_balanced_two_lines(draw, text, si_font, en_font)
-
-
-def _fit_balanced_thumb_lines(draw, text, si_path, en_path, max_width, start_size=56, min_size=34):
-    clean = re.sub(r"\s+", " ", (text or "").strip())
-    if not clean:
-        clean = "භයානක අභිරහස් කතාව!"
-    for size in range(start_size, min_size - 1, -2):
-        try:
-            si_f = ImageFont.truetype(si_path, size)
-            en_f = ImageFont.truetype(en_path, max(24, size - 2))
-        except Exception:
-            si_f = en_f = ImageFont.load_default()
-            return [clean], si_f, en_f, size
-        if _measure_mixed_width(draw, clean, si_f, en_f) <= max_width:
-            return [clean], si_f, en_f, size
-        pair = _split_balanced_two_lines(draw, clean, si_f, en_f)
-        if all(_measure_mixed_width(draw, ln, si_f, en_f) <= max_width for ln in pair):
-            return pair, si_f, en_f, size
-    try:
-        si_f = ImageFont.truetype(si_path, min_size)
-        en_f = ImageFont.truetype(en_path, max(22, min_size - 2))
-    except Exception:
-        si_f = en_f = ImageFont.load_default()
-    return _split_balanced_two_lines(draw, clean, si_f, en_f), si_f, en_f, min_size
 
 
 def _draw_mixed_line(draw, x_start, y, text, si_font, en_font, fill, stroke_w=0, stroke_fill=(0, 0, 0, 255)):
@@ -2519,23 +2645,188 @@ def _extract_scp_code(orig_title, yt_title):
     return "SCP", "FILE"
 
 
+def _make_vertical_gradient(w, h, top_rgb, mid_rgb, bot_rgb):
+    grad = Image.new("RGBA", (w, h), (0, 0, 0, 255))
+    gd = ImageDraw.Draw(grad)
+    mid_y = max(1, h // 2)
+    for y in range(h):
+        if y <= mid_y:
+            t = y / float(mid_y)
+            c = tuple(int(top_rgb[k] + (mid_rgb[k] - top_rgb[k]) * t) for k in range(3))
+        else:
+            t = (y - mid_y) / float(max(1, h - mid_y))
+            c = tuple(int(mid_rgb[k] + (bot_rgb[k] - mid_rgb[k]) * t) for k in range(3))
+        gd.line([(0, y), (w, y)], fill=c + (255,))
+    return grad
+
+
+def _render_fiery_text_line(text, si_font, en_font, palette="gold"):
+    """
+    Render a single Sinhala horror headline line with fiery 3D gradient fill,
+    glowing outer aura, thick dark outline, and deep drop shadow (pure Pillow).
+    """
+    pad = 36
+    tmp_d = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    tw = max(40, _measure_mixed_width(tmp_d, text, si_font, en_font))
+    tb = tmp_d.textbbox((0, 0), text, font=si_font)
+    th = max(40, tb[3] - tb[1] + 24)
+    lw = tw + pad * 2 + 24
+    lh = th + pad * 2 + 24
+
+    if palette == "gold":
+        top_rgb, mid_rgb, bot_rgb = (255, 248, 120), (255, 175, 10), (235, 58, 0)
+        glow_col = (255, 110, 0, 210)
+        outline_col = (58, 10, 0, 255)
+        rim_col = (255, 225, 120, 220)
+    else:
+        top_rgb, mid_rgb, bot_rgb = (255, 255, 255), (255, 215, 195), (238, 28, 16)
+        glow_col = (255, 35, 10, 225)
+        outline_col = (75, 4, 4, 255)
+        rim_col = (255, 245, 240, 230)
+
+    # 1. Deep 3D drop shadow
+    shadow_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow_layer)
+    for off in (8, 5):
+        _draw_mixed_line(sd, pad + off, pad + off + 2, text, si_font, en_font, fill=(0, 0, 0, 200), stroke_w=8, stroke_fill=(0, 0, 0, 220))
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=4))
+
+    # 2. Fiery outer glow
+    glow_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow_layer)
+    _draw_mixed_line(gd, pad, pad, text, si_font, en_font, fill=glow_col, stroke_w=10, stroke_fill=glow_col)
+    glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=9))
+
+    # 3. Thick dark outer stroke + subtle bright rim
+    stroke_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    std = ImageDraw.Draw(stroke_layer)
+    _draw_mixed_line(std, pad, pad, text, si_font, en_font, fill=outline_col, stroke_w=7, stroke_fill=outline_col)
+    _draw_mixed_line(std, pad, pad - 1, text, si_font, en_font, fill=rim_col, stroke_w=2, stroke_fill=rim_col)
+
+    # 4. Crisp vertical gradient fill masked by the exact Sinhala glyphs
+    mask = Image.new("L", (lw, lh), 0)
+    md = ImageDraw.Draw(mask)
+    _draw_mixed_line(md, pad, pad, text, si_font, en_font, fill=255, stroke_w=0)
+    grad = _make_vertical_gradient(lw, lh, top_rgb, mid_rgb, bot_rgb)
+    fill_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    fill_layer.paste(grad, (0, 0), mask)
+
+    out = Image.alpha_composite(shadow_layer, glow_layer)
+    out = Image.alpha_composite(out, stroke_layer)
+    out = Image.alpha_composite(out, fill_layer)
+    return out
+
+
+def _render_caution_tape_banner(tape_text, si_path, en_path, tape_w=760, tape_h=96):
+    """
+    Build the iconic yellow-and-black diagonal hazard caution tape banner with bold
+    pitch-black Sinhala sub-hook text centered inside (pure Pillow).
+    """
+    strip = Image.new("RGBA", (tape_w, tape_h), (0, 0, 0, 0))
+    td = ImageDraw.Draw(strip)
+
+    # Rich hazard yellow base with subtle vertical shading
+    for y in range(tape_h):
+        ratio = y / float(max(1, tape_h - 1))
+        r = int(248 - 22 * ratio)
+        g = int(206 - 30 * ratio)
+        b = int(28 - 10 * ratio)
+        td.line([(0, y), (tape_w, y)], fill=(r, g, b, 250))
+
+    # Diagonal black hazard stripes along top & bottom 14px borders
+    border_h = 14
+    stripe_w = 24
+    for x in range(-tape_h, tape_w + tape_h, stripe_w * 2):
+        # Top hazard teeth
+        td.polygon(
+            [(x, 0), (x + stripe_w, 0), (x + stripe_w - border_h, border_h), (x - border_h, border_h)],
+            fill=(14, 14, 16, 255),
+        )
+        # Bottom hazard teeth
+        td.polygon(
+            [(x, tape_h - border_h), (x + stripe_w, tape_h - border_h), (x + stripe_w - border_h, tape_h), (x - border_h, tape_h)],
+            fill=(14, 14, 16, 255),
+        )
+
+    # Bold diagonal stripes at left & right edges for authentic caution tape framing
+    for x in range(-20, 56, stripe_w * 2):
+        td.polygon(
+            [(x, 0), (x + stripe_w, 0), (x + stripe_w - tape_h, tape_h), (x - tape_h, tape_h)],
+            fill=(14, 14, 16, 235),
+        )
+    for x in range(tape_w - 28, tape_w + 100, stripe_w * 2):
+        td.polygon(
+            [(x, 0), (x + stripe_w, 0), (x + stripe_w - tape_h, tape_h), (x - tape_h, tape_h)],
+            fill=(14, 14, 16, 235),
+        )
+
+    # Subtle inner border rules
+    td.line([(0, border_h), (tape_w, border_h)], fill=(20, 20, 22, 180), width=2)
+    td.line([(0, tape_h - border_h), (tape_w, tape_h - border_h)], fill=(20, 20, 22, 180), width=2)
+
+    # Auto-fit bold black Sinhala text cleanly inside the pure-yellow center zone
+    left_safe = 72
+    right_safe = tape_w - 132
+    max_tw = max(260, right_safe - left_safe)
+    best_si = best_en = ImageFont.load_default()
+    best_sz = 42
+    for sz in range(44, 24, -2):
+        try:
+            sf = ImageFont.truetype(si_path, sz)
+            ef = ImageFont.truetype(en_path, max(20, sz - 2))
+        except Exception:
+            break
+        if _measure_mixed_width(td, tape_text, sf, ef) <= max_tw:
+            best_si, best_en, best_sz = sf, ef, sz
+            break
+
+    tw = _measure_mixed_width(td, tape_text, best_si, best_en)
+    tb = td.textbbox((0, 0), tape_text, font=best_si)
+    th = tb[3] - tb[1]
+    tx = left_safe + (max_tw - tw) // 2
+    ty = (tape_h - th) // 2 - tb[1] - 2
+    _draw_mixed_line(td, tx, ty, tape_text, best_si, best_en, fill=(12, 12, 14, 255), stroke_w=1, stroke_fill=(12, 12, 14, 255))
+
+    # Add soft drop shadow around the tape before rotating
+    pad = 24
+    canvas = Image.new("RGBA", (tape_w + pad * 2, tape_h + pad * 2), (0, 0, 0, 0))
+    sh = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rectangle([pad + 5, pad + 8, pad + tape_w + 5, pad + tape_h + 8], fill=(0, 0, 0, 195))
+    sh = sh.filter(ImageFilter.GaussianBlur(radius=7))
+    canvas = Image.alpha_composite(canvas, sh)
+    canvas.paste(strip, (pad, pad), strip)
+    return canvas
+
+
 def make_thumb(video, thumb_path, title="භයානක අභිරහස් කතාව", orig_title=None, thumb_hook=None, story_context=""):
     """
-    Generate a High-CTR (6-10%+) Full-Bleed 1280x720 Sri Lankan Horror YouTube Thumbnail:
-    - 100% story-specific full-bleed cinematic artwork (depicts THIS video's actual SCP/horror subject!)
-    - Smooth left-side dark gradient scrim so the subject on the right stays vivid & bright
-    - Compact, sleek crimson 'SCP-XXXX' pill badge at top-left
-    - HUGE, visually balanced 2-3 line Sinhala hook on the left (white + electric yellow punchline, 6px stroke)
-    - ZERO generic repeated captions, ZERO top black bar, ZERO bottom clutter bar
+    Generate a Viral Dark Graphic-Novel / Movie-Poster 1280x720 Horror Thumbnail:
+    - 100% story-specific painterly horror illustration on the right half
+    - ZERO 'SCP' text or badges anywhere!
+    - Angled 2-line fiery 3D gradient Sinhala headline (Gold-Fire + White-Crimson glow)
+    - Tilted yellow-and-black hazard caution tape banner underneath with bold black Sinhala sub-hook
     """
     w, h = 1280, 720
     raw_bg = thumb_path + "_raw_bg.jpg"
+
+    raw_hook_str = (thumb_hook or title or "").strip()
+    if "||" in raw_hook_str:
+        main_part, tape_part = raw_hook_str.split("||", 1)
+    else:
+        main_part, tape_part = raw_hook_str.split("|")[0], "අභිරහස් බිහිසුණු රහස!"
+
+    main_si = _strip_scp_words(_clean_thumb_caption(re.sub(r"#\S+", "", main_part)))
+    tape_si = _strip_scp_words(_clean_thumb_caption(re.sub(r"#\S+", "", tape_part)))
+    if not main_si:
+        main_si = "මාරාන්තික අභිරහස් රහස!"
+    if not tape_si:
+        tape_si = "ඇසින් දුටු බිහිසුණු සත්‍යය!"
 
     got_cf_bg = generate_cf_horror_bg(
         orig_title or title,
         raw_bg,
         story_context=story_context,
-        thumb_hook=thumb_hook or "",
+        thumb_hook=f"{main_si} - {tape_si}",
     )
 
     if not got_cf_bg:
@@ -2560,25 +2851,21 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         left = (nw - w) // 2
         top = (nh - h) // 2
         art_im = art_im.crop((left, top, left + w, top + h))
-        art_im = ImageEnhance.Contrast(art_im).enhance(1.16)
-        art_im = ImageEnhance.Color(art_im).enhance(1.12)
+        art_im = ImageEnhance.Contrast(art_im).enhance(1.15)
+        art_im = ImageEnhance.Color(art_im).enhance(1.14)
         art_im = ImageEnhance.Sharpness(art_im).enhance(1.22)
         canvas = art_im.convert("RGBA")
 
-        # 2. Smooth left-to-right dark gradient scrim for ultra-clean text readability
+        # 2. Smooth left-side dark atmospheric scrim so fiery headline & hazard tape pop cleanly
         scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         sd = ImageDraw.Draw(scrim)
-        grad_end = int(w * 0.62)
+        grad_end = int(w * 0.58)
         for x in range(grad_end):
             ratio = 1.0 - (x / float(grad_end))
-            alpha = int(225 * (ratio ** 1.35))
-            sd.line([(x, 0), (x, h)], fill=(6, 6, 10, alpha))
-        for y in range(h - 90, h):
-            a = int(110 * ((y - (h - 90)) / 90.0))
-            sd.line([(0, y), (w, y)], fill=(6, 6, 10, a))
+            alpha = int(195 * (ratio ** 1.35))
+            sd.line([(x, 0), (x, h)], fill=(5, 7, 10, alpha))
         canvas = Image.alpha_composite(canvas, scrim)
 
-        d = ImageDraw.Draw(canvas)
         sinhala_fonts = [
             "/usr/share/fonts/truetype/noto/NotoSansSinhala-Bold.ttf",
             "/usr/share/fonts/truetype/noto/NotoSansSinhala-Regular.ttf",
@@ -2592,74 +2879,50 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         si_path = next((p for p in sinhala_fonts if os.path.exists(p)), FONT_PATH)
         en_path = next((p for p in en_candidates if os.path.exists(p)), FONT_PATH)
 
-        # 3. Compact, Sleek Crimson SCP Pill Badge (Top-Left)
-        scp_top, scp_num = _extract_scp_code(orig_title, title)
-        badge_str = f"{scp_top}-{scp_num}" if scp_num != "FILE" else "DARK FILES"
-        try:
-            badge_font = ImageFont.truetype(en_path, 42)
-        except Exception:
-            badge_font = ImageFont.load_default()
-
-        bx, by = 46, 42
-        bb = d.textbbox((0, 0), badge_str, font=badge_font)
-        bw = (bb[2] - bb[0]) + 46
-        bh = (bb[3] - bb[1]) + 24
-        d.rounded_rectangle([bx + 4, by + 5, bx + bw + 4, by + bh + 5], radius=12, fill=(0, 0, 0, 170))
-        d.rounded_rectangle(
-            [bx, by, bx + bw, by + bh],
-            radius=12,
-            fill=(208, 16, 26, 255),
-            outline=(255, 255, 255, 235),
-            width=3,
-        )
-        d.text((bx + 23, by + 8), badge_str, font=badge_font, fill=(255, 255, 255, 255))
-
-        # 4. HUGE Visually Balanced 2-3 Line Sinhala Hook on Left (zero awkward 1-word orphan!)
-        clean_si = _clean_thumb_caption(re.sub(r"#\S+", "", (thumb_hook or title or "")).split("|")[0])
-        if not clean_si:
-            clean_si = f"{scp_top}-{scp_num} රහස හෙළිවුණා!"
-
-        text_x = 46
-        text_max_w = 640
-        best_lines = None
+        # 3. Fit main_si into 2 HUGE balanced lines (108px down to 56px)
+        tmp_d = ImageDraw.Draw(canvas)
+        max_head_w = 680
+        best_lines = [main_si]
         best_si_f = best_en_f = ImageFont.load_default()
-        best_sz = 64
-        for sz in range(88, 50, -4):
+        best_sz = 76
+        for sz in range(108, 56, -4):
             try:
-                si_f = ImageFont.truetype(si_path, sz)
-                en_f = ImageFont.truetype(en_path, max(36, sz - 4))
+                sf = ImageFont.truetype(si_path, sz)
+                ef = ImageFont.truetype(en_path, max(36, sz - 4))
             except Exception:
                 break
-            pair = _split_balanced_two_lines(d, clean_si, si_f, en_f)
-            if len(pair) <= 2 and all(_measure_mixed_width(d, ln, si_f, en_f) <= text_max_w for ln in pair):
-                best_lines, best_si_f, best_en_f, best_sz = pair, si_f, en_f, sz
-                break
-            triple = _split_balanced_three_lines(d, clean_si, si_f, en_f)
-            if len(triple) <= 3 and all(_measure_mixed_width(d, ln, si_f, en_f) <= text_max_w for ln in triple):
-                best_lines, best_si_f, best_en_f, best_sz = triple, si_f, en_f, sz
+            pair = _split_balanced_two_lines(tmp_d, main_si, sf, ef)
+            if all(_measure_mixed_width(tmp_d, ln, sf, ef) <= max_head_w for ln in pair):
+                best_lines, best_si_f, best_en_f, best_sz = pair, sf, ef, sz
                 break
 
-        if not best_lines:
-            best_lines, best_si_f, best_en_f, best_sz = _fit_balanced_thumb_lines(
-                d, clean_si, si_path, en_path, max_width=text_max_w, start_size=60, min_size=44
-            )
-
-        line_gap = int(best_sz * 1.28)
-        block_h = line_gap * len(best_lines)
-        y_start = max(by + bh + 38, (h - block_h) // 2 + 24)
-
+        # Render fiery 3D lines onto a combined headline plate, then tilt upward (+5.5 deg)
+        line_imgs = []
         for idx_ln, ln in enumerate(best_lines):
-            is_punch = (idx_ln == len(best_lines) - 1)
-            fill_col = (255, 224, 30, 255) if is_punch else (255, 255, 255, 255)
-            _draw_mixed_line(
-                d, text_x + 5, y_start + 6, ln, best_si_f, best_en_f,
-                fill=(0, 0, 0, 210), stroke_w=6, stroke_fill=(0, 0, 0, 210),
-            )
-            _draw_mixed_line(
-                d, text_x, y_start, ln, best_si_f, best_en_f,
-                fill=fill_col, stroke_w=6, stroke_fill=(0, 0, 0, 255),
-            )
-            y_start += line_gap
+            pal = "gold" if (idx_ln == 0 and len(best_lines) > 1) else "crimson"
+            line_imgs.append(_render_fiery_text_line(ln, best_si_f, best_en_f, palette=pal))
+
+        plate_w = max(im.width for im in line_imgs) + 20
+        step_y = int(best_sz * 1.18)
+        plate_h = step_y * (len(line_imgs) - 1) + line_imgs[-1].height + 20
+        plate = Image.new("RGBA", (plate_w, plate_h), (0, 0, 0, 0))
+        cur_y = 0
+        for im_ln in line_imgs:
+            lx = (plate_w - im_ln.width) // 2
+            plate.alpha_composite(im_ln, (lx, cur_y))
+            cur_y += step_y
+
+        tilted_head = plate.rotate(5.5, resample=Image.BICUBIC, expand=True)
+        head_x = max(14, 48 - (tilted_head.width - plate_w) // 4)
+        head_y = max(36, 125 - (tilted_head.height - plate_h) // 4)
+        canvas.alpha_composite(tilted_head, (head_x, head_y))
+
+        # 4. Diagonal Yellow/Black Hazard Caution Tape Ribbon underneath the headline!
+        tape_banner = _render_caution_tape_banner(tape_si, si_path, en_path, tape_w=760, tape_h=94)
+        tilted_tape = tape_banner.rotate(7.0, resample=Image.BICUBIC, expand=True)
+        tape_x = -42
+        tape_y = min(h - tilted_tape.height + 18, head_y + tilted_head.height - 52)
+        canvas.alpha_composite(tilted_tape, (tape_x, tape_y))
 
         canvas.convert("RGB").save(thumb_path, "JPEG", quality=95)
     finally:
