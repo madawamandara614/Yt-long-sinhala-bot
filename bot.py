@@ -179,13 +179,10 @@ BGM_VOLUME = float(os.getenv("BGM_VOLUME", "0.26"))        # Clearly audible hor
 BGM_DUCKING = os.getenv("BGM_DUCKING", "true").lower() == "true"  # Auto-duck music slightly while narrator speaks
 WORDS_PER_SECOND = float(os.getenv("WORDS_PER_SECOND", "2.25"))
 
-INTRO_TEXT = os.getenv(
-    "INTRO_TEXT",
-    "අද අපි කතා කරන්න යන්නේ, හිතාගන්නවත් බැරි, හරිම අභිරහස් සහ භයානක සිදුවීමක් ගැන. කතාව අවසානය වෙනකම්ම අහගෙන ඉන්න.",
-)
+INTRO_TEXT = os.getenv("INTRO_TEXT", "").strip()  # Empty by default: Frame 1 opens directly with a custom high-retention hook (no cliché intros!)
 OUTRO_TEXT = os.getenv(
     "OUTRO_TEXT",
-    "ඉතින් මේ අභිරහස් කතාව ගැන ඔයාලට මොකද හිතෙන්නේ? තවත් මේ වගේ භයානක කතා අහන්න අපිව සබ්ස්ක්‍රයිබ් කරලා එකතු වෙන්න.",
+    "ඉතින් මේ අභිරහස් කතාව ගැන ඔයාලට මොකද හිතෙන්නේ? පහළින් කමෙන්ට් එකක් දාලා, තවත් මේ වගේ භයානක කතා අහන්න අපිව සබ්ස්ක්‍රයිබ් කරන්න.",
 )
 BRAND_WATERMARK = os.getenv("BRAND_WATERMARK", "").strip()
 ENABLE_WARP_PROXY = os.getenv("ENABLE_WARP_PROXY", "false").lower() == "true"
@@ -1119,12 +1116,15 @@ def sinhala_phonetic_cleanup(text):
     t = re.sub(r"\[[^\]]*\]", "", text or "")
     t = re.sub(r"\([^)]*\)", "", t)
     t = re.sub(r"[*_#`~<>|\"“”‘’]", "", t)
-    t = re.sub(r"^(?:Part|Chapter|කොටස)\s*\d+[:.\-\s]*", "", t, flags=re.IGNORECASE | re.MULTILINE)
+    t = re.sub(r"^(?:Part|Chapter|Frame|Scene|කොටස)\s*\d+[:.\-\s]*", "", t, flags=re.IGNORECASE | re.MULTILINE)
     for pattern, repl in _COMMON_PHONETIC_TERMS:
         t = re.sub(pattern, repl, t, flags=re.IGNORECASE)
+    # Strip stray foreign-script glitches (Arabic, Hebrew, Devanagari, Tamil, Malayalam, Telugu, Cyrillic, CJK)
+    t = re.sub(r"[\u0400-\u04FF\u0590-\u06FF\u0900-\u0D7F\u3000-\u9FFF\uAC00-\uD7AF]+", " ", t)
     t = re.sub(r"\s*[—–\-]+\s*", ", ", t)
     t = re.sub(r"\s+,", ",", t)
     t = re.sub(r",{2,}", ",", t)
+    t = re.sub(r"[ \t]{2,}", " ", t)
     t = re.sub(r"\n{3,}", "\n\n", t)
     return t.strip()
 
@@ -1178,110 +1178,193 @@ def group_segments_into_chapters(segments, total_video_sec, max_frames=None, tar
     ]
 
 
-def polish_sinhala_for_tts(raw_script):
+def polish_sinhala_for_tts(raw_script, target_words=0, is_first=False):
+    """
+    Dedicated Sinhala Voiceover & Retention Proofreader (matches sinhala-frame-script-editor):
+    - Fixes spelling, grammar, awkward literal translations, and cut-off sentences.
+    - Strips any cliché channel intros in Frame 1.
+    - Converts ALL remaining English letters, digits, codes, and abbreviations into clean phonetic Sinhala.
+    - Removes foreign-script glitches and adds natural breathing punctuation for smooth TTS delivery.
+    """
     if not GEMINI_API_KEYS or not raw_script.strip():
         return sinhala_phonetic_cleanup(raw_script)
 
+    first_rule = (
+        "5. මෙය පළමු කොටස (Frame 1) බැවින් 'අද අපි කතා කරන්න යන්නේ', 'ආයුබෝවන්', 'මේ වීඩියෝ එකෙන්' වැනි "
+        "සාමාන්‍ය හැඳින්වීම් තිබේ නම් ඒවා ඉවත් කර කෙලින්ම කුතුහලය අවුස්සන ආරම්භයකින් පටන් ගන්න.\n"
+        if is_first
+        else ""
+    )
+    len_hint = (
+        f"වචන ගණන ~{target_words} ක් ආසන්නව තබාගන්න (වචන ගණන ගොඩක් අඩු කරන්න එපා)."
+        if target_words > 0
+        else "කතාවේ සම්පූර්ණ දිග එලෙසම තබාගන්න."
+    )
+
     editor_system = (
-        "ඔබ ශ්‍රී ලංකාවේ ප්‍රවීණ සිංහල භාෂා සංස්කාරකවරයෙක් සහ හඬකැවීම් (Voiceover) පිටපත් සකසන්නෙකි.\n"
-        "පහත සිංහල කතා පිටපත AI කටහඬකට ඉතාම පැහැදිලිව කියවීමට හැකි වන සේ සංස්කරණය කරන්න:\n"
-        "1. සියලුම සිංහල අක්ෂර වින්‍යාස (spelling) සහ ව්‍යාකරණ වැරදි නිවැරදි කර, 100% ස්වභාවික ශ්‍රී ලාංකික කථන සිංහලෙන් ලියන්න.\n"
-        "2. ඉංග්‍රීසි අකුරු (A-Z) හෝ ඉලක්කම් (0-9) එකක්වත් තියන්න එපා! සෑම ඉංග්‍රීසි වචනයක්ම, නමක්ම, සහ ඉලක්කමක්ම "
-        "සිංහලෙන් හරියටම උච්චාරණය වෙන විදියට සිංහල අකුරෙන්ම ලියන්න "
+        "ඔබ ශ්‍රී ලංකාවේ අතිශය ප්‍රවීණ සිංහල YouTube Horror/Mystery පිටපත් සංස්කාරකවරයෙක් සහ Voiceover Proofreader කෙනෙකි.\n"
+        "පහත සිංහල කතා කොටස AI කටහඬකට (TTS) කිසිම වැරැද්දක් නැතුව, ස්වභාවිකව, ප්‍රේක්ෂකයා skip නොකර අහගෙන ඉන්න විදියට සංස්කරණය කරන්න:\n"
+        "1. සියලුම සිංහල අක්ෂර වින්‍යාස (spelling), ව්‍යාකරණ වැරදි, බාගෙට කැඩුණු වාක්‍ය සහ යාන්ත්‍රික පරිවර්තන 100% ස්වභාවික ශ්‍රී ලාංකික කථන සිංහලට හරවන්න.\n"
+        "2. ඉංග්‍රීසි අකුරු (A-Z), ඉලක්කම් (0-9), ඉරි (-), හෝ වෙනත් විදේශීය අකුරු (අරාබි, දෙමළ, මලයාලම් ආදිය) එකක්වත් තියන්න එපා! "
+        "සෑම ඉංග්‍රීසි නමක්ම, තාක්ෂණික වචනයක්ම, SCP අංකයක්ම සහ ඉලක්කමක්ම සිංහල උච්චාරණයෙන්ම ලියන්න "
         "(උදා: SCP-096 -> එස් සී පී බිංදුවයි නවයයි හය, Foundation -> ෆවුන්ඩේෂන්, Keter -> කීටර්, "
         "Lab -> ලැබ් එක, Security -> සිකියුරිටි, 1995 -> එක්දාස් නවසිය අනූ පහ, 20 -> විස්ස).\n"
-        "3. වාක්‍යවල දිග අඩු කරන්න එපා — කතාවේ සම්පූර්ණ දිග එලෙසම තබාගන්න.\n"
-        "4. හුස්ම ගන්න තැන්වලට කොමා (,) සහ තිත් (.) නිවැරදිව යොදන්න. අමතර සටහන් කිසිවක් නොදා සංස්කරණය කළ සිංහල පෙළ පමණක් දෙන්න."
+        f"3. {len_hint}\n"
+        "4. සෑම වාක්‍යයක්ම සම්පූර්ණ කරන්න (බාගෙට කැඩුණු අවසාන එපා). හුස්ම ගන්න තැන්වලට කොමා (,) සහ තිත් (.) නිවැරදිව යොදන්න.\n"
+        f"{first_rule}"
+        "අමතර සටහන්, මාතෘකා හෝ ඉමෝජි කිසිවක් නොදා සංස්කරණය කළ සිංහල පෙළ පමණක් දෙන්න."
     )
     try:
-        polished = gemini_generate(editor_system, raw_script, max_tokens=4096)
-        if polished and len(polished.split()) >= int(len(raw_script.split()) * 0.7):
+        polished = gemini_generate(editor_system, raw_script, max_tokens=3200, temperature=0.35)
+        if polished and len(polished.split()) >= int(len(raw_script.split()) * 0.72):
             return sinhala_phonetic_cleanup(polished)
     except Exception as e:
         print(f"Sinhala proofread pass note: {str(e)[:100]}")
     return sinhala_phonetic_cleanup(raw_script)
 
 
+def _extract_story_fact_sheet(chapters, title):
+    """
+    Build a concise cross-frame fact sheet (main characters, anomaly/object name,
+    key numbers/locations) from the full transcript so names and facts NEVER drift
+    between frames.
+    """
+    if not GEMINI_API_KEYS:
+        return ""
+    combined = " ".join(ch.get("text", "") for ch in chapters if ch.get("text"))[:9000]
+    if len(combined) < 120:
+        return ""
+    sys_p = (
+        "Extract a ultra-concise Fact Sheet (max 6 short bullet points) from this horror/mystery transcript "
+        "so a Sinhala narrator keeps all character names, anomaly names, locations, and key numbers 100% consistent across frames. "
+        "Include phonetic Sinhala spellings for main names/terms. Plain text only."
+    )
+    try:
+        sheet = gemini_generate(
+            sys_p,
+            f"Title: {title}\n\nTranscript excerpt:\n{combined}",
+            max_tokens=768,
+            temperature=0.2,
+        )
+        if sheet:
+            print("Built cross-frame Story Fact Sheet for zero fact-drift.")
+            return sheet.strip()[:1200]
+    except Exception as e:
+        print(f"Fact sheet note: {str(e)[:100]}")
+    return ""
+
+
 def write_continuous_sinhala_story(chapters, title):
     """
-    Write seamless spoken Sinhala narration for each chronological time frame.
-    Each part strictly narrates ONLY the events in its own video timeframe [start, end],
-    continuing naturally from the previous part's last sentence so story flow and
-    speed-adjusted video stay 100% locked together.
+    High-Retention, Anti-Skip Sinhala Storytelling Engine (modeled on sinhala-frame-script-editor):
+    - Frame 1 opens directly with a gripping 2-3 sentence curiosity hook (ZERO generic greetings/intros).
+    - Every frame matches its exact [start - end] visual window with zero filler, tight escalating pacing,
+      and subtle curiosity bridges (open loops) into the next frame.
+    - Uses a global Story Fact Sheet to prevent name/number contradictions across frames.
+    - Runs a dedicated Sinhala TTS proofreading pass on every frame for zero errors, zero English/digits,
+      and natural Sri Lankan spoken Sinhala flow.
     """
     system_prompt = (
-        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය යූටියුබ් භයානක හා අභිරහස් කතා (Horror / SCP Mystery) "
-        "කියන දක්ෂ සිංහල කථිකයෙකි.\n\n"
-        "ඉතා වැදගත් නීති:\n"
-        "1. 100% නිවැරදි, පැහැදිලි, ස්වභාවික ශ්‍රී ලාංකික කථන සිංහල (Spoken Sinhala) භාවිතා කරන්න. "
-        "'වුණා', 'කළා', 'තිබුණා', 'හැබැයි ඊට පස්සේ...', 'ඇත්තටම එතන වුණේ...' ලෙස මිනිසෙක් කතාවක් කියන රටාවෙන් ලියන්න.\n"
-        "2. මෙම කොටසේ ලබා දී ඇති ඉංග්‍රීසි පිටපතේ සිදුවීම් පමණක් අනුපිළිවෙළට විස්තර කරන්න — ඉදිරි සිදුවීම් හෝ වෙනත් කතා අනුමාන කර එකතු කරන්න එපා (වීඩියෝවේ පෙනෙන දර්ශන සමඟ හරියටම ගැළපීමට මෙය අත්‍යවශ්‍යයි).\n"
-        "3. ඉංග්‍රීසි අකුරු (A-Z) සහ ඉලක්කම් (0-9) කිසිසේත්ම භාවිතා කරන්න එපා! "
-        "සෑම ඉංග්‍රීසි නමක්ම, SCP අංකයක්ම, සහ ඉලක්කමක්ම සිංහල උච්චාරණයෙන්ම ලියන්න.\n"
-        "4. ඉල්ලා ඇති වචන ගණනට (target words) ඉතා ආසන්නව ලියන්න — ඕනෑවට වඩා කෙටි හෝ දිග කරන්න එපා.\n"
-        "5. Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් ඉවත් කරන්න.\n"
-        "6. ඉමෝජි, තරු ලකුණු (*), මාතෘකා, හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා."
+        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය යූටියුබ් භයානක හා අභිරහස් කතා (Horror / Mystery Storytelling) "
+        "රචනා කරන ප්‍රවීණ පිටපත් රචකයෙකි (High-Retention YouTube Storyteller).\n\n"
+        "දැඩිව පිළිපැදිය යුතු නීති:\n"
+        "1. ආරම්භක කොටස (Frame 1) — කිසිම විටෙක 'අද අපි කතා කරන්න යන්නේ...', 'ආයුබෝවන්...', "
+        "'මේ වීඩියෝ එකෙන් අපි බලමු...' වැනි කම්මැලි හැඳින්වීම් දාන්න එපා! "
+        "පළමු වාක්‍යයෙන්ම ප්‍රේක්ෂකයා කතාවේ භයානකම අභිරහසට හෝ ගැටුමට ඇදලා ගන්නා, කුතුහලය අවුස්සන "
+        "(අවසාන රහස spoil නොකරන) තියුණු වාක්‍ය 2-3ක Hook එකකින් කෙලින්ම කතාව පටන් ගන්න.\n"
+        "2. Anti-Skip පාලනය සහ Curiosity Bridges (Open Loops):\n"
+        "   - මන්දගාමී විස්තර, එකම දේ නැවත කීම සහ අනවශ්‍ය filler සම්පූර්ණයෙන්ම ඉවත් කරන්න.\n"
+        "   - කෙටි තියුණු වාක්‍ය සහ සුමට විස්තර මාරු කරමින් කුතුහලය ක්‍රමයෙන් ඉහළට ගෙනයන්න.\n"
+        "   - සෑම මැද frame එකක්ම අවසන් කරද්දී, ඊළඟට වෙන දේ ගැන සියුම් කුතුහලයක් (open loop / forward-pull) "
+        "ඉතිරි කරමින් සම්පූර්ණ වාක්‍යයකින් අවසන් කරන්න (වාක්‍ය බාගෙට කඩන්න එපා).\n"
+        "3. දර්ශන සමඟ 100% ගැළපීම සහ සත්‍යතාව:\n"
+        "   - මෙම frame එකේ ලබා දී ඇති ඉංග්‍රීසි පිටපතේ සිදුවීම් පමණක් අනුපිළිවෙළට විස්තර කරන්න. "
+        "ඉදිරි දර්ශන කලින්ම කියන්න හෝ අලුත් නම්/ඉලක්කම් හදාගන්න එපා.\n"
+        "   - ලබා දී ඇති Story Fact Sheet එකේ නම් සහ කරුණු සෑම frame එකේම එකම විදියට භාවිතා කරන්න.\n"
+        "4. 100% ස්වභාවික ශ්‍රී ලාංකික කථන සිංහල (TTS-Ready):\n"
+        "   - පොත් භාෂාව හෝ යාන්ත්‍රික පරිවර්තන එපා — 'වුණා', 'කළා', 'තිබුණා', 'හැබැයි ඊට පස්සේ...', "
+        "'ඇත්තටම එතන සිද්ධ වුණේ...' ලෙස මිනිසෙක් කතාවක් කියන රටාවෙන් ලියන්න.\n"
+        "   - ඉංග්‍රීසි අකුරු (A-Z), ඉලක්කම් (0-9), ඉරි (-), හෝ වෙනත් විදේශීය අකුරු කිසිසේත්ම භාවිතා කරන්න එපා! "
+        "සෑම ඉංග්‍රීසි නමක්ම, SCP කේතයක්ම, තාක්ෂණික වචනයක්ම සහ ඉලක්කමක්ම සිංහල උච්චාරණයෙන්ම ලියන්න.\n"
+        "5. ඉල්ලා ඇති වචන ගණනට (target words) ඉතා ආසන්නව ලියන්න — ඕනෑවට වඩා කෙටි හෝ දිග කරන්න එපා.\n"
+        "6. Patreon, Sponsor, Merch, Dr. Bob subscribe වැනි ප්‍රචාරණ කොටස් සම්පූර්ණයෙන්ම ඉවත් කරන්න.\n"
+        "7. ඉමෝජි, තරු ලකුණු (*), මාතෘකා, හෝ වරහන් ඇතුළේ ශබ්ද උපදෙස් කිසිවක් දාන්න එපා."
     )
 
+    fact_sheet = _extract_story_fact_sheet(chapters, title)
     total_chapters = len(chapters)
     prev_tail = ""
     story_chapters = []
 
     for idx, ch in enumerate(chapters):
         target_words = max(25, int(ch["duration"] * WORDS_PER_SECOND))
-        min_words = int(target_words * 0.82)
+        min_words = int(target_words * 0.84)
         part_num = idx + 1
+        next_preview = ""
+        if idx + 1 < total_chapters:
+            next_preview = (chapters[idx + 1].get("text") or "")[:240].strip()
 
         if part_num == 1:
-            flow_note = "මෙය කතාවේ ආරම්භක දර්ශනයයි. ප්‍රේක්ෂකයා ඇද බැඳ ගන්නා ලෙස කතාව කෙලින්ම පටන් ගන්න."
+            flow_note = (
+                "මෙය Frame 1 (ආරම්භක දර්ශනය) යි. කිසිම සාමාන්‍ය හැඳින්වීමක් ('අද අපි කතා කරන්න යන්නේ...') නැතුව, "
+                "කතාවේ භයානකම අභිරහස හෝ ගැටුම මැද්දටම ප්‍රේක්ෂකයා ඇදලා ගන්නා වාක්‍ය 2-3ක තියුණු Hook එකකින් "
+                "කෙලින්ම පටන් ගෙන, මේ දර්ශනයේ සිදුවීම්වලට සුමටව ගලාගෙන යන්න."
+            )
         elif part_num == total_chapters:
             flow_note = (
                 f'පෙර දර්ශනය අවසන් වූයේ මෙසේය: "{prev_tail}"\n'
-                "එතැනින්ම කතාව දිගටම ගෙනගොස්, අවසාන දර්ශනයට ගැළපෙන තියුණු අවසානයක් දෙන්න."
+                "නැවත හැඳින්වීමක් නැතුව එතැනින්ම කතාව උච්චතම අවස්ථාවට (climax) ගෙනගොස්, "
+                "අවසාන දර්ශනයට ගැළපෙන තියුණු, සිත් ඇදගන්නා අවසානයක් දෙන්න."
             )
         else:
             flow_note = (
                 f'පෙර දර්ශනය අවසන් වූයේ මෙසේය: "{prev_tail}"\n'
-                "නැවත හැඳින්වීමක් නැතුව එතැනින්ම මේ දර්ශනයේ සිදුවීම් ස්වභාවිකව ඉදිරියට කියන්න."
+                "නැවත හැඳින්වීමක් නැතුව එතැනින්ම මේ දර්ශනයේ සිදුවීම් ස්වභාවිකව ඉදිරියට ගෙනයන්න. "
+                "අවසාන වාක්‍යයෙන් ඊළඟ දර්ශනයට ප්‍රේක්ෂකයා ඇද බැඳ තබන සියුම් කුතුහලයක් (curiosity bridge) ඉතිරි කරන්න."
             )
 
         src_text = ch["text"][:5000] if ch["text"] else f"Describe the eerie visual moment in: {title}"
         user_prompt = (
             f"Video Title: {title}\n"
-            f"Scene {part_num} of {total_chapters} (Video window: {int(ch['start'])}s to {int(ch['end'])}s)\n"
+            f"Frame {part_num} of {total_chapters} (Video window: {int(ch['start'])}s to {int(ch['end'])}s)\n"
             f"Target Length: {min_words} to {target_words} Sinhala words.\n"
-            f"{flow_note}\n\n"
-            f"Exact English Transcript for THIS scene ONLY:\n{src_text}\n\n"
-            "Write ONLY pure spoken Sinhala narration matching THIS scene (ZERO English letters, ZERO digits):"
+        )
+        if fact_sheet:
+            user_prompt += f"\nConsistent Story Fact Sheet (keep all names/numbers consistent):\n{fact_sheet}\n"
+        user_prompt += f"\n{flow_note}\n\nExact English Transcript for THIS frame ONLY:\n{src_text}\n"
+        if next_preview:
+            user_prompt += f"\n(Next frame preview — DO NOT narrate this yet, only use it to build a subtle cliffhanger bridge at the end): {next_preview}\n"
+        user_prompt += (
+            "\nWrite ONLY pure, high-retention spoken Sinhala narration for THIS frame "
+            "(ZERO English letters, ZERO digits, ZERO cliché greetings, complete sentences):"
         )
 
         try:
-            script = sinhala_phonetic_cleanup(ai_generate(system_prompt, user_prompt, max_tokens=2400))
+            script = sinhala_phonetic_cleanup(ai_generate(system_prompt, user_prompt, max_tokens=2600))
         except Exception as e:
-            print(f"Scene {part_num} script warning: {str(e)[:120]}")
+            print(f"Frame {part_num} script warning: {str(e)[:120]}")
             script = ""
 
         word_count = len(script.split())
-        if script and word_count < int(target_words * 0.72) and target_words >= 55:
+        if script and word_count < int(target_words * 0.74) and target_words >= 55:
             try:
                 expand_prompt = (
-                    f"පහත සිංහල දර්ශන විස්තරය දැනට වචන {word_count} ක් පමණයි. මෙම දර්ශනයේ සිදුවීම් පමණක් තව ටිකක් පැහැදිලිව විස්තර කර "
+                    f"පහත සිංහල දර්ශන විස්තරය දැනට වචන {word_count} ක් පමණයි. කිසිම අනවශ්‍ය filler එකක් නොදා, "
+                    f"මෙම දර්ශනයේ සිදුවීම් තව ටිකක් සජීවීව සහ කුතුහලය වැඩි වෙන විදියට විස්තර කර "
                     f"වචන {target_words} ක් පමණ වෙනකම් ස්වභාවික කථන සිංහලෙන් සම්පූර්ණ කරන්න (ඉංග්‍රීසි අකුරු/ඉලක්කම් එපා).\n\n"
-                    f"Scene transcript:\n{src_text[:3500]}\n\nCurrent draft:\n{script}"
+                    f"Frame transcript:\n{src_text[:3500]}\n\nCurrent draft:\n{script}"
                 )
-                expanded = sinhala_phonetic_cleanup(ai_generate(system_prompt, expand_prompt, max_tokens=2400))
+                expanded = sinhala_phonetic_cleanup(ai_generate(system_prompt, expand_prompt, max_tokens=2600))
                 if len(expanded.split()) > word_count:
                     script = expanded
             except Exception:
                 pass
 
         if script:
-            if re.search(r"[A-Za-z0-9]", script):
-                script = polish_sinhala_for_tts(script)
-            else:
-                script = sinhala_phonetic_cleanup(script)
+            # Always run the Sinhala TTS & Retention Proofreader pass so every frame is error-free!
+            script = polish_sinhala_for_tts(script, target_words=target_words, is_first=(part_num == 1))
         else:
-            script = "මේ අවස්ථාවේදී පරිසරය තවත් අඳුරු වෙමින් අමුතු දෙයක් සිද්ධ වෙන්න පටන් ගත්තා."
+            script = "මේ මොහොතේදී අවට පරිසරය තවත් අඳුරු වෙමින්, කිසිවෙකුත් බලාපොරොත්තු නොවුණු බිහිසුණු දෙයක් සිද්ධ වෙන්න පටන් ගත්තා."
 
         print(
             f" - Frame {part_num}/{total_chapters} [{int(ch['start'])}s-{int(ch['end'])}s]: "
