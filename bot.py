@@ -11,6 +11,7 @@ import socket
 import asyncio
 import tempfile
 import subprocess
+from datetime import datetime, timedelta, timezone
 import xml.etree.ElementTree as ET
 import requests
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
@@ -140,11 +141,13 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_SESSION_STRING = os.getenv("TELEGRAM_SESSION_STRING", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
-# Interactive Telegram Script Review & Edit Settings
+# Interactive Telegram Script Review & Pre-YouTube Upload Approval Settings
 TELEGRAM_SCRIPT_REVIEW = os.getenv("TELEGRAM_SCRIPT_REVIEW", "true").lower() == "true"
-TELEGRAM_REVIEW_TIMEOUT_SEC = int(os.getenv("TELEGRAM_REVIEW_TIMEOUT_SEC", "0"))  # 0 = wait until reply arrives
+TELEGRAM_REVIEW_TIMEOUT_SEC = int(os.getenv("TELEGRAM_REVIEW_TIMEOUT_SEC", "1200"))  # 1200s = 20 min auto-proceed if no reply
 TELEGRAM_REVIEW_POLL_SEC = max(2, int(os.getenv("TELEGRAM_REVIEW_POLL_SEC", "5")))
 TELEGRAM_REVIEW_ON_TIMEOUT = os.getenv("TELEGRAM_REVIEW_ON_TIMEOUT", "proceed").strip().lower()  # "proceed" or "abort"
+TELEGRAM_UPLOAD_APPROVAL = os.getenv("TELEGRAM_UPLOAD_APPROVAL", "true").lower() == "true"
+TELEGRAM_UPLOAD_TIMEOUT_SEC = int(os.getenv("TELEGRAM_UPLOAD_TIMEOUT_SEC", "1200"))  # Wait up to 20 min for /ok before skipping YouTube upload
 
 # YouTube Data API v3 Settings (Direct Long Video Upload)
 YT_CLIENT_ID = os.getenv("YT_CLIENT_ID", "").strip()
@@ -152,6 +155,13 @@ YT_CLIENT_SECRET = os.getenv("YT_CLIENT_SECRET", "").strip()
 YT_REFRESH_TOKEN = os.getenv("YT_REFRESH_TOKEN", "").strip()
 YOUTUBE_CATEGORY_ID = os.getenv("YOUTUBE_CATEGORY_ID", "24").strip()
 YOUTUBE_PRIVACY = os.getenv("YOUTUBE_PRIVACY", "public").strip()
+
+# PublishQ API Settings (Auto-Schedule Video + Thumbnail + Title + Description + Tags to YouTube!)
+# Store your key safely in GitHub Secrets as PUBLISHQ_API_KEY (NEVER hardcode pq_live_... here!)
+PUBLISHQ_API_KEY = os.getenv("PUBLISHQ_API_KEY", "").strip()
+PUBLISHQ_ACCOUNT_ID = os.getenv("PUBLISHQ_ACCOUNT_ID", "").strip()  # Optional: auto-detects connected YouTube channel if empty
+PUBLISHQ_SCHEDULE_TIME = os.getenv("PUBLISHQ_SCHEDULE_TIME", "18:00").strip()  # 18:00 = 6:00 PM Sri Lanka time
+PUBLISHQ_TZ_OFFSET = float(os.getenv("PUBLISHQ_TZ_OFFSET", "5.5"))             # Sri Lanka UTC+05:30
 
 # Cloudflare Workers AI Thumbnail Settings (100% Free Daily Neurons)
 CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID", "").strip()
@@ -1661,6 +1671,86 @@ def review_script_via_telegram(vid, title, chapters, story_chapters, wd):
     return story_chapters
 
 
+def confirm_youtube_upload_via_telegram(vid, yt_title, scheduled_str=""):
+    """
+    Ask the user for explicit /ok permission on Telegram BEFORE uploading/scheduling
+    the finished video & thumbnail to YouTube (PublishQ / YouTube Data API v3).
+    Returns True if user replies /ok, False if cancelled or timed out.
+    """
+    if not TELEGRAM_UPLOAD_APPROVAL:
+        return True
+    if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
+        print("Telegram upload approval skipped (TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing).")
+        return True
+
+    offset = _tg_get_latest_update_id() + 1
+    wait_mins = max(1, TELEGRAM_UPLOAD_TIMEOUT_SEC // 60) if TELEGRAM_UPLOAD_TIMEOUT_SEC > 0 else 0
+    sched_line = f"⏰ Schedule වෙලාව: {scheduled_str}\n" if scheduled_str else ""
+    wait_line = (
+        f"⏳ විනාඩි {wait_mins}ක් ඇතුළත reply කරන්න (reply නැත්නම් YouTube upload නතර වෙනවා)."
+        if wait_mins > 0
+        else "⏳ ඔයා reply කරනකම් බලාගෙන ඉන්නවා."
+    )
+
+    prompt_msg = (
+        "🚀 YouTube Upload අනුමැතිය (Permission)\n\n"
+        f"🎬 Title: {yt_title[:95]}\n"
+        f"{sched_line}"
+        "උඩ එවපු වීඩියෝව සහ Thumbnail එක පරීක්ෂා කරලා බලන්න.\n\n"
+        "✅ YouTube එකට Upload / Schedule කරන්න: /ok (හෝ ok / හරි)\n"
+        "❌ YouTube upload එපා නම්: /cancel (හෝ no / එපා)\n\n"
+        f"{wait_line}"
+    )
+    if not _tg_send_text(prompt_msg):
+        print("Warning: Could not send YouTube upload approval prompt to Telegram. Skipping YouTube upload safely.")
+        return False
+
+    print(f"Waiting for user /ok permission on Telegram before YouTube upload (timeout={TELEGRAM_UPLOAD_TIMEOUT_SEC}s)...")
+    deadline = (time.time() + TELEGRAM_UPLOAD_TIMEOUT_SEC) if TELEGRAM_UPLOAD_TIMEOUT_SEC > 0 else None
+
+    while deadline is None or time.time() < deadline:
+        try:
+            r = requests.get(
+                _tg_api_url("getUpdates"),
+                params={"offset": offset, "timeout": 15},
+                timeout=25,
+            )
+            if r.status_code == 200:
+                for upd in r.json().get("result") or []:
+                    upd_id = int(upd.get("update_id", 0))
+                    if upd_id >= offset:
+                        offset = upd_id + 1
+                    msg = upd.get("message") or upd.get("edited_message") or upd.get("channel_post")
+                    if not isinstance(msg, dict):
+                        continue
+                    if not _tg_chat_matches(msg.get("chat"), TELEGRAM_CHAT_ID):
+                        continue
+                    if (msg.get("from") or {}).get("is_bot"):
+                        continue
+
+                    txt = (msg.get("text") or "").strip().lower()
+                    if not txt:
+                        continue
+                    if txt in ("/ok", "ok", "okay", "yes", "y", "approve", "upload", "හරි", "ඕකේ", "ඔව්"):
+                        _tg_send_text("✅ අනුමැතිය ලැබුණා! දැන් YouTube එකට Upload / Schedule කරනවා...")
+                        print("User approved YouTube upload via Telegram!")
+                        return True
+                    if txt in ("/cancel", "cancel", "/no", "no", "n", "/skip", "skip", "/stop", "stop", "එපා", "නෑ"):
+                        _tg_send_text("❌ YouTube upload එක අවලංගු කළා. (වීඩියෝව සහ Thumbnail එක Telegram එකේ ආරක්ෂිතව තියෙනවා.)")
+                        print("User declined YouTube upload via Telegram.")
+                        return False
+        except Exception as e:
+            print(f"Telegram upload approval poll warning: {str(e)[:120]}")
+        time.sleep(TELEGRAM_REVIEW_POLL_SEC)
+
+    _tg_send_text(
+        f"⏱️ විනාඩි {wait_mins}ක් ඇතුළත අනුමැතිය නොලැබුණු නිසා YouTube upload එක නතර කළා. "
+        "(වීඩියෝව සහ Thumbnail එක Telegram එකේ තියෙනවා.)"
+    )
+    print("Telegram YouTube upload approval timed out; skipping YouTube upload.")
+    return False
+
+
 def _split_into_tts_paragraphs(text, max_chars=2200):
     """
     Keep each time frame in 1 smooth continuous TTS request whenever possible
@@ -1974,36 +2064,40 @@ def _strip_scp_words(text):
 
 def generate_viral_thumbnail_caption(orig_title, story_context=""):
     """
-    Generate a 100% unique, video-specific 2-part Sinhala thumbnail hook pair
-    ('MAIN_HOOK || TAPE_HOOK') tailored strictly to THIS video's plot —
-    with ZERO 'SCP' text, ZERO English letters, and ZERO generic repeated phrases.
+    Craft ultra-punchy, mobile-legible 2-part Sinhala thumbnail copy (matching @thugnail):
+    - MAIN_TEXT: 2 to 4 short shocking Sinhala words (e.g. 'මිනිස් මස් බර්ගර්!', 'සිරුර හොරකම් කළ සතා!')
+    - TAPE_TEXT: 3 to 4 short curiosity-gap words for the hazard caution tape (e.g. 'අතුරුදහන් අයගේ රහස!')
+    - STRICTLY ZERO 'SCP' text, ZERO codes, ZERO English letters, ZERO generic filler.
     """
-    context_snip = (story_context or "").strip()[:2400]
+    context_snip = (story_context or "").strip()[:2600]
     sys_prompt = (
-        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය Horror / Mystery YouTube නාලිකාවක "
+        "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය Horror / Mystery YouTube නාලිකාවක (Dark Files LK) "
         "ප්‍රධාන Thumbnail Copywriter කෙනෙකි.\n"
-        "ලබා දී ඇති වීඩියෝවේ මාතෘකාව සහ කතාව හොඳින් කියවා, මේ වීඩියෝවටම විතරක් අදාළ වෙන "
-        "කොටස් 2ක සිංහල Thumbnail Text එකක් නිර්මාණය කරන්න:\n"
-        "  1) MAIN: උඩින් ලොකුවට දාන වචන 3-4ක තියුණු භයානක ශීර්ෂය (උදා: 'මිනිස්සු මරන මාරාන්තික වැල!')\n"
-        "  2) TAPE: යටින් කහ පැහැති අනතුරු පටියේ දාන වචන 3-4ක කුතුහලය අවුස්සන පේළිය (උදා: 'කැලෑවේ බිහිසුණු රහස!')\n\n"
+        "ලබා දී ඇති කතාව හොඳින් කියවා, අවසාන රහස spoil නොකර, ජංගම දුරකථනයෙන් පවා එක බැල්මෙන්ම "
+        "click කරන්න හිතෙන කොටස් 2ක කෙටි සිංහල Thumbnail Text එකක් සාදන්න:\n"
+        "  1) MAIN: උඩින් ලොකු 3D අකුරින් දාන වචන 2-4ක අතිශය තියුණු කෙටි ශීර්ෂය "
+        "(උදා: 'මිනිස් මස් බර්ගර්!', 'සිරුර හොරකම් කළ සතා!', 'මිනිස්සු මරන මාරාන්තික වැල!')\n"
+        "  2) TAPE: යටින් කහ-කළු අනතුරු පටියේ දාන වචන 3-4ක කුතුහලය අවුස්සන පේළිය "
+        "(උදා: 'අතුරුදහන් අයගේ රහස!', 'ඇඟම වෙනස් වෙන රහස!', 'කැලෑවේ බිහිසුණු රහස!')\n\n"
         "දැඩි නීති:\n"
-        "1. කිසිම තැනක 'SCP' හෝ 'එස් සී පී' හෝ ඉංග්‍රීසි අකුරු හෝ ඉලක්කම් දාන්න එපා!\n"
-        "2. කතාවේ තියෙන ඇත්තම දේ (වැල, දිලීරය, ෆ්‍රිජ් එක, හීනේ, කණ්ණාඩිය, රකුසා ආදිය) කෙළින්ම සඳහන් කරන්න.\n"
-        "3. 'මේ භයානක සත්‍යය දැනගත්තොත් පුදුම වෙයි', 'ඇඟ හිරිවැටෙනවා' වගේ පොදු වාක්‍ය තහනම්!\n"
-        "4. ප්‍රතිදානය හරියටම මේ ආකෘතියෙන් එක පේළියකින් පමණක් දෙන්න:\n"
+        "1. කිසිම තැනක 'SCP', 'එස් සී පී', කේත අංක, ඉංග්‍රීසි අකුරු හෝ ඉලක්කම් දාන්න එපා!\n"
+        "2. සිංහල අක්ෂර වින්‍යාස (හල් කිරීම් ්, ඉස්පිලි ි/ී, කොම්බු ෙ) 100% නිවැරදිව ලියන්න.\n"
+        "3. වචන කෙටි හා තියුණු විය යුතුයි (MAIN වචන 2-4, TAPE වචන 3-4) — දිග වාක්‍ය එපා!\n"
+        "4. 'මේ භයානක සත්‍යය දැනගත්තොත් පුදුම වෙයි', 'ඇඟ හිරිවැටෙනවා' වගේ පොදු වාක්‍ය තහනම්!\n"
+        "5. ප්‍රතිදානය හරියටම මේ ආකෘතියෙන් එක පේළියකින් පමණක් දෙන්න:\n"
         "   MAIN_TEXT || TAPE_TEXT"
     )
     user_prompt = f"Original Video Title: {orig_title}\n"
     if context_snip:
         user_prompt += f"\nVideo Story Summary:\n{context_snip}\n"
-    user_prompt += "\nOutput ONLY one line in exact format: MAIN_TEXT || TAPE_TEXT (pure Sinhala, ZERO 'SCP'):"
+    user_prompt += "\nOutput ONLY one line in exact format: MAIN_TEXT || TAPE_TEXT (short pure Sinhala, ZERO 'SCP'):"
 
     for attempt in range(3):
         try:
             if attempt == 0 and GEMINI_API_KEYS:
-                raw = gemini_generate(sys_prompt, user_prompt, max_tokens=1024, temperature=0.85)
+                raw = gemini_generate(sys_prompt, user_prompt, max_tokens=1024, temperature=0.82)
             elif attempt == 1 and GEMINI_API_KEYS:
-                raw = gemini_generate(sys_prompt, user_prompt, max_tokens=1024, temperature=0.95)
+                raw = gemini_generate(sys_prompt, user_prompt, max_tokens=1024, temperature=0.92)
             else:
                 raw = ai_generate(sys_prompt, user_prompt, max_tokens=1024)
 
@@ -2014,14 +2108,18 @@ def generate_viral_thumbnail_caption(orig_title, story_context=""):
                     p1 = _strip_scp_words(_clean_thumb_caption(re.sub(r"^MAIN\s*[:\-]\s*", "", p1, flags=re.I)))
                     p2 = _strip_scp_words(_clean_thumb_caption(re.sub(r"^TAPE\s*[:\-]\s*", "", p2, flags=re.I)))
                     if not _is_generic_hook(p1) and 2 <= len(p1.split()) <= 5:
-                        if len(p1) > 36:
+                        if len(p1.split()) > 4 or len(p1) > 32:
                             p1 = " ".join(p1.split()[:4]).rstrip(",.;:-")
+                            if not p1.endswith("!"):
+                                p1 += "!"
                         if _is_generic_hook(p2) or not (2 <= len(p2.split()) <= 5):
-                            p2 = "අභිරහස් බිහිසුණු සත්‍යය!"
-                        elif len(p2) > 34:
+                            p2 = "අභිරහස් බිහිසුණු රහස!"
+                        elif len(p2.split()) > 4 or len(p2) > 32:
                             p2 = " ".join(p2.split()[:4]).rstrip(",.;:-")
+                            if not p2.endswith("!"):
+                                p2 += "!"
                         combined = f"{p1} || {p2}"
-                        print(f"Generated Video-Specific Thumbnail Texts: {combined}")
+                        print(f"Generated @thugnail-style Thumbnail Texts: {combined}")
                         return combined
         except Exception as e:
             print(f"Thumbnail caption AI attempt {attempt + 1} note: {str(e)[:140]}")
@@ -2033,7 +2131,7 @@ def generate_viral_thumbnail_caption(orig_title, story_context=""):
                 continue
             words = _strip_scp_words(_clean_thumb_caption(s)).split()
             if len(words) >= 3:
-                dyn = " ".join(words[:4]).rstrip(",.;:-") + "!"
+                dyn = " ".join(words[:3]).rstrip(",.;:-") + "!"
                 if not _is_generic_hook(dyn):
                     combined = f"{dyn} || අභිරහස් බිහිසුණු රහස!"
                     print(f"Extracted Dynamic Story Thumbnail Texts: {combined}")
@@ -2042,40 +2140,40 @@ def generate_viral_thumbnail_caption(orig_title, story_context=""):
 
 
 def generate_youtube_metadata(orig_title, story_context=""):
-    scp_top, scp_num = _extract_scp_code(orig_title, "")
-    scp_tag = f"{scp_top}-{scp_num}" if scp_num != "FILE" else "SCP"
     dedicated_hook = generate_viral_thumbnail_caption(orig_title, story_context=story_context)
     main_only = dedicated_hook.split("||")[0].strip() if "||" in dedicated_hook else dedicated_hook
     fallback_hook = dedicated_hook or "මාරාන්තික අභිරහස් රහස! || ඇසින් දුටු බිහිසුණු සත්‍යය!"
-    fallback_title = _sanitize_youtube_text(f"{main_only or 'මාරාන්තික අභිරහස් රහස!'} | සිංහල භයානක කතාව", 95)
+    fallback_title = _sanitize_youtube_text(f"{main_only or 'මාරාන්තික අභිරහස් රහස!'} | සිංහල භයානක අභිරහස් කතාව", 95)
     fallback_desc = _sanitize_youtube_text(
         f"{main_only or 'මාරාන්තික අභිරහස් රහස!'}\n\n"
-        f"මුල් මාතෘකාව: {orig_title}\n"
-        "මෙම භයානක අභිරහස් කතාව අවසානය තෙක්ම බලන්න!\n"
-        "තවත් මෙවැනි අභිරහස් හා භයානක කතා සඳහා Dark Files LK Subscribe කරන්න.\n\n"
-        "#DarkFilesLK #SinhalaHorror #Mystery #HorrorStory #SriLanka",
+        "සාමාන්‍ය දෙයක් වගේ පෙනුණු මේ සිදුවීම පිටුපස තිබුණේ හිතාගන්නවත් බැරි බිහිසුණු රහසක්...\n"
+        "අවසානය තෙක්ම බලලා ඔයාගේ අදහස පහළින් Comment කරන්න!\n\n"
+        "තවත් මෙවැනි භයානක හා අභිරහස් කතා සඳහා Dark Files LK Subscribe කරලා Bell icon එක click කරන්න.\n\n"
+        "#DarkFilesLK #SinhalaHorror #SinhalaMystery #HorrorStory #MysteryLK #SriLanka",
         4800,
     )
-    fallback_tags = ["Dark Files LK", "Sinhala Horror", "Mystery", "Horror Story", "Sri Lanka"]
+    fallback_tags = ["Dark Files LK", "Sinhala Horror", "Sinhala Mystery", "Horror Story", "Sri Lanka"]
 
     sys_prompt = (
-        "You are a viral Sri Lankan Sinhala Horror & Mystery YouTube strategist (like Dark Files LK / SN Studio).\n"
+        "You are a viral Sri Lankan Sinhala Horror & Mystery YouTube strategist for Dark Files LK.\n"
         "Given an English horror/mystery video title and its story summary, create a high-CTR, curiosity-gap SINHALA title, "
-        "2-part thumbnail hook, description, and tags specifically about THIS video's exact events.\n"
+        "2-part thumbnail hook, suspenseful description, and tags tailored to general Sinhala viewers.\n"
         "STRICT RULES:\n"
-        "1. 'title' MUST be an irresistible, scary, video-specific SINHALA sentence (in Sinhala script!). "
-        "NEVER start with English words, NEVER use emojis at the start, keep under 85 characters.\n"
-        "2. 'thumb_hook' MUST be in exact format 'MAIN_HOOK || TAPE_HOOK' where MAIN_HOOK is 3-4 words and TAPE_HOOK is 3-4 words "
-        "(100% pure Sinhala script, STRICTLY NO 'SCP' word, NO English letters, NO digits, NO emojis, NEVER generic filler).\n"
-        "3. 'description' MUST be a 3-4 line engaging Sinhala description based on the video + 8 hashtags (#DarkFilesLK #SinhalaHorror ...).\n"
+        "1. 'title' MUST be an irresistible, curiosity-driven SINHALA (or Sinhala-led) title under 85 characters. "
+        "OMIT 'SCP' codes up front! Never start with emojis.\n"
+        "2. 'thumb_hook' MUST be in exact format 'MAIN_HOOK || TAPE_HOOK' (MAIN: 2-4 short Sinhala words, TAPE: 3-4 short Sinhala words; "
+        "STRICTLY NO 'SCP', NO English letters, NO digits, NO emojis).\n"
+        "3. 'description' MUST follow this exact structure in Sinhala: "
+        "(a) Punchy 1-line opening hook, (b) 2-3 suspenseful teaser paragraphs summarizing the mystery WITHOUT spoiling the ending twist, "
+        "(c) Subscribe/Bell/Comment CTA for Dark Files LK, (d) 6-8 relevant Sinhala & English horror/mystery hashtags (#DarkFilesLK #SinhalaHorror ...).\n"
         '4. Return ONLY valid JSON: {"title": "...", "thumb_hook": "...", "description": "...", "tags": [...]}'
     )
     user_msg = f"Original English title: {orig_title}"
     if story_context:
-        user_msg += f"\n\nVideo Story Summary:\n{story_context[:2000]}"
+        user_msg += f"\n\nVideo Story Summary:\n{story_context[:2200]}"
 
     try:
-        raw = ai_generate(sys_prompt, user_msg, max_tokens=1500)
+        raw = ai_generate(sys_prompt, user_msg, max_tokens=1600)
         m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
         parsed = json.loads(m.group(0) if m else raw)
         raw_title = re.sub(r"^[\W_]+", "", _sanitize_youtube_text(parsed.get("title") or "", 95)).strip()
@@ -2570,71 +2668,75 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story", enable_review=True
 
 
 # ==================================================================
-# High-CTR Full-Bleed Thumbnail Engine (Cloudflare FLUX + Pillow)
+# Advanced @thugnail Engine (Dark Graphic-Novel AI Art + 3D Metallic
+# Fiery Sinhala Typography + Glowing Sparks + Weathered Caution Tape)
 # ==================================================================
 def generate_cf_horror_bg(orig_title, out_path, story_context="", thumb_hook=""):
     """
-    Generate a 100% VIDEO-SPECIFIC, high-CTR 16:9 dark graphic-novel / horror movie poster
-    artwork via Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell):
-    - Depicts a terrified human/explorer shining a glowing flashlight at THIS video's exact
-      horror creature/anomaly/plant/entity on the RIGHT half of the frame.
-    - Clean dark misty negative space on the LEFT half for fiery Sinhala typography & hazard tape.
-    - STRICTLY ZERO 'SCP' logos, ZERO text, ZERO watermarks.
+    Generate a 100% VIDEO-SPECIFIC, high-CTR 16:9 dark graphic-novel / comic-horror illustration
+    matching @thugnail style:
+    - Semi-realistic dark graphic-novel art with crisp ink linework, rich painterly shading,
+      atmospheric fog/shadows, and dramatic directional flashlight beam lighting.
+    - Terrified human character on the RIGHT ~55% shining a bright flashlight beam toward
+      THIS story's exact monster, anomaly, or sinister object.
+    - Deep dark moody negative space on the LEFT ~45% for 3D fiery Sinhala display typography.
+    - YouTube-safe (cinematic & eerie, no graphic gore), STRICTLY ZERO text/SCP logos.
     """
     if not (CF_ACCOUNT_ID and CF_API_TOKEN):
         return False
 
     clean_title = _strip_scp_words(re.sub(r"\s+", " ", (orig_title or "Dark Horror Mystery")).strip()) or "Dark Horror Mystery"
-    story_snip = (story_context or "").strip()[:2000]
+    story_snip = (story_context or "").strip()[:2200]
 
     img_prompt = (
-        f"Dark graphic novel horror movie poster illustration depicting '{clean_title}', "
-        "a terrified explorer shining a bright flashlight beam at the terrifying horror anomaly on the RIGHT half of the frame, "
-        "dramatic glowing neon green and fiery orange-red rim lighting, rich painterly comic-book horror detail, "
-        "deep dark foggy atmospheric background filling the LEFT half as clean empty space for text, "
-        "16:9 widescreen, strictly no text, no letters, no logos, no symbols, no watermarks"
+        f"Semi-realistic dark graphic novel horror comic illustration depicting '{clean_title}', "
+        "crisp ink linework with rich moody painterly shading, on the RIGHT 55% of the frame a terrified human witness "
+        "shining a bright glowing flashlight beam directly at the terrifying horror creature or sinister anomaly in a dark eerie setting, "
+        "dramatic volumetric fog and cinematic directional lighting, YouTube-safe intense suspense with no graphic gore, "
+        "entire LEFT 45% kept as deep dark shadowy moody background space for bold text, "
+        "16:9 widescreen, strictly no text, no letters, no numbers, no SCP logos, no watermarks"
     )
 
     art_director_sys = (
-        "You are an elite YouTube Horror Thumbnail Illustrator & Art Director.\n"
-        "Read the video title and Sinhala story summary below, identify the EXACT unique monster, creature, "
-        "deadly plant, infection, cursed object, or terrifying danger in THIS specific video, and write ONE vivid "
-        "English prompt for FLUX image generation (50 to 75 words).\n\n"
-        "MANDATORY VISUAL STYLE (MATCH THIS EXACTLY):\n"
-        "1. Semi-realistic dark graphic-novel / painterly horror illustration style (high detail, vivid dramatic lighting, "
-        "terrified human explorer or victim shining a bright flashlight beam toward the terrifying anomaly/creature).\n"
-        "2. Depict the ACTUAL horror subject of THIS story (e.g., giant glowing thorny killer vines wrapping a panicked man in a dark jungle; "
-        "a terrified hazmat explorer shining a flashlight at a grotesque fleshy glowing fungal creature in a dark cave; "
-        "a cursed object or monster straight from the story). NEVER use a generic skull!\n"
-        "3. COMPOSITION IS MANDATORY: Place the terrified person + terrifying horror subject dynamically on the RIGHT half of the frame "
-        "(full dramatic action visible), and keep the ENTIRE LEFT HALF as dark, moody, misty empty space for bold headline text.\n"
-        "4. STRICTLY NO text, NO letters, NO 'SCP' text or logos, NO biohazard text, NO banners, NO watermarks.\n"
-        "5. MUST end with: 'dark painterly horror illustration, 16:9 widescreen, strictly no text, no letters, no logos, no watermarks'.\n"
-        "6. Output ONLY the English prompt."
+        "You are an elite YouTube Horror Thumbnail Illustrator & Art Director crafting a dark graphic-novel horror scene.\n"
+        "Read the story summary below, identify the SINGLE most shocking visual premise, the primary monster/threat/anomaly, "
+        "and the terrified human witness (e.g., doctor, police officer, explorer, hiker, guard, scientist), and write ONE vivid "
+        "English FLUX prompt (55 to 80 words).\n\n"
+        "MANDATORY VISUAL STYLE (MATCH EXACTLY):\n"
+        "1. Semi-realistic dark graphic-novel / comic-book horror illustration style: crisp dark ink outlines, rich moody painterly shading, "
+        "high contrast, atmospheric fog/shadows, and a dramatic bright flashlight beam illuminating the threat.\n"
+        "2. Depict THIS story's ACTUAL shocking scene (e.g., terrified doctor shining a flashlight at a patient's transforming insectoid arm in a dark hospital room; "
+        "terrified police officer shining a flashlight at a horned forest monster near an abandoned diner; terrified explorer caught in glowing thorny vines). NEVER use a generic skull!\n"
+        "3. MANDATORY LAYOUT: Place the terrified human witness + shocking threat dynamically on the RIGHT 55% of the frame. "
+        "Keep the LEFT 45% dark, moody, atmospheric, and uncluttered so huge 3D Sinhala text pops cleanly.\n"
+        "4. YouTube-safe eerie horror (intense suspense, NO excessive graphic gore).\n"
+        "5. STRICTLY NO text, NO letters, NO numbers, NO 'SCP' text or logos, NO caution tape, NO watermarks.\n"
+        "6. End with: 'dark graphic novel horror illustration, crisp ink lines, cinematic flashlight lighting, 16:9 widescreen, strictly no text, no letters, no logos, no watermarks'.\n"
+        "7. Output ONLY the English prompt."
     )
     art_user = f"Story Theme: {clean_title}\n"
     if thumb_hook:
         art_user += f"Thumbnail Hook Theme: {thumb_hook}\n"
     if story_snip:
         art_user += f"Story Summary:\n{story_snip}\n"
-    art_user += "\nWrite ONLY the 100% story-specific English FLUX horror illustration prompt (ZERO SCP logos/text):"
+    art_user += "\nWrite ONLY the 100% story-specific English dark graphic-novel FLUX prompt (ZERO text/SCP logos):"
 
     try:
         if GEMINI_API_KEYS:
-            ai_p = gemini_generate(art_director_sys, art_user, max_tokens=1024, temperature=0.8)
+            ai_p = gemini_generate(art_director_sys, art_user, max_tokens=1024, temperature=0.78)
         else:
             ai_p = ai_generate(art_director_sys, art_user, max_tokens=1024)
         ai_p = (ai_p or "").strip().strip("\"'`")
         ai_p = re.sub(r"\bSCP[\s\-]*\d*\b", "mysterious horror anomaly", ai_p, flags=re.IGNORECASE)
         if ai_p and len(ai_p) > 30:
             if "no text" not in ai_p.lower():
-                ai_p += ", dark painterly horror illustration, 16:9 widescreen, strictly no text, no letters, no logos, no watermarks"
+                ai_p += ", dark graphic novel horror illustration, crisp ink lines, cinematic flashlight lighting, 16:9 widescreen, strictly no text, no letters, no logos, no watermarks"
             img_prompt = ai_p
-            print(f"Story-Specific Horror Illustration Prompt: {img_prompt[:180]}...")
+            print(f"@thugnail Graphic-Novel Art Prompt: {img_prompt[:190]}...")
     except Exception as e:
         print(f"Thumbnail visual prompt AI note ({str(e)[:120]}), using theme-based prompt.")
 
-    print("Generating story-specific horror illustration via Cloudflare Workers AI (flux-1-schnell)...")
+    print("Generating dark graphic-novel horror artwork via Cloudflare Workers AI (flux-1-schnell)...")
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{CF_IMAGE_MODEL}"
     headers = {
         "Authorization": f"Bearer {CF_API_TOKEN}",
@@ -2674,7 +2776,7 @@ def generate_cf_horror_bg(orig_title, out_path, story_context="", thumb_hook="")
                 top = (nh - th) // 2
                 im = im.crop((left, top, left + tw, top + th))
                 im.save(out_path, "JPEG", quality=94)
-                print(f"Cloudflare AI horror illustration generated ({im.width}x{im.height})!")
+                print(f"Cloudflare AI graphic-novel illustration generated ({im.width}x{im.height})!")
                 return True
             finally:
                 if os.path.exists(tmp_raw):
@@ -2740,131 +2842,190 @@ def _extract_scp_code(orig_title, yt_title):
     return "SCP", "FILE"
 
 
-def _make_vertical_gradient(w, h, top_rgb, mid_rgb, bot_rgb):
+def _make_metallic_fire_gradient(w, h, top_rgb, mid1_rgb, mid2_rgb, bot_rgb):
+    """4-stop molten gold-to-crimson metallic vertical gradient for chunky 3D Sinhala text."""
     grad = Image.new("RGBA", (w, h), (0, 0, 0, 255))
     gd = ImageDraw.Draw(grad)
-    mid_y = max(1, h // 2)
+    s1 = max(1, int(h * 0.34))
+    s2 = max(s1 + 1, int(h * 0.68))
     for y in range(h):
-        if y <= mid_y:
-            t = y / float(mid_y)
-            c = tuple(int(top_rgb[k] + (mid_rgb[k] - top_rgb[k]) * t) for k in range(3))
+        if y <= s1:
+            t = y / float(s1)
+            c = tuple(int(top_rgb[k] + (mid1_rgb[k] - top_rgb[k]) * t) for k in range(3))
+        elif y <= s2:
+            t = (y - s1) / float(max(1, s2 - s1))
+            c = tuple(int(mid1_rgb[k] + (mid2_rgb[k] - mid1_rgb[k]) * t) for k in range(3))
         else:
-            t = (y - mid_y) / float(max(1, h - mid_y))
-            c = tuple(int(mid_rgb[k] + (bot_rgb[k] - mid_rgb[k]) * t) for k in range(3))
+            t = (y - s2) / float(max(1, h - s2))
+            c = tuple(int(mid2_rgb[k] + (bot_rgb[k] - mid2_rgb[k]) * t) for k in range(3))
         gd.line([(0, y), (w, y)], fill=c + (255,))
     return grad
 
 
-def _render_fiery_text_line(text, si_font, en_font, palette="gold"):
+def _render_fiery_text_line(text, si_font, en_font, palette="gold_fire"):
     """
-    Render a single Sinhala horror headline line with fiery 3D gradient fill,
-    glowing outer aura, thick dark outline, and deep drop shadow (pure Pillow).
+    Cinema-grade 3D Extruded Metallic Fiery Sinhala Typography (pure Pillow):
+    - 12-step diagonal 3D block extrusion in dark molten bronze/crimson
+    - Deep diffused contact shadow + blazing orange-red outer fire aura
+    - Thick dark metallic bevel outline + top golden specular rim highlight
+    - 4-stop golden-yellow -> molten-orange -> fiery-crimson gradient face
     """
-    pad = 36
+    pad = 44
     tmp_d = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     tw = max(40, _measure_mixed_width(tmp_d, text, si_font, en_font))
     tb = tmp_d.textbbox((0, 0), text, font=si_font)
-    th = max(40, tb[3] - tb[1] + 24)
-    lw = tw + pad * 2 + 24
-    lh = th + pad * 2 + 24
+    th = max(44, tb[3] - tb[1] + 28)
+    lw = tw + pad * 2 + 34
+    lh = th + pad * 2 + 34
 
-    if palette == "gold":
-        top_rgb, mid_rgb, bot_rgb = (255, 248, 120), (255, 175, 10), (235, 58, 0)
-        glow_col = (255, 110, 0, 210)
-        outline_col = (58, 10, 0, 255)
-        rim_col = (255, 225, 120, 220)
+    if palette == "gold_fire":
+        top_rgb = (255, 250, 150)
+        mid1_rgb = (255, 200, 32)
+        mid2_rgb = (242, 102, 8)
+        bot_rgb = (188, 22, 4)
+        glow_col = (255, 92, 6, 225)
+        extrude_start = (128, 24, 4)
+        extrude_end = (42, 6, 2)
+        outline_col = (48, 8, 2, 255)
+        rim_col = (255, 246, 175, 240)
     else:
-        top_rgb, mid_rgb, bot_rgb = (255, 255, 255), (255, 215, 195), (238, 28, 16)
-        glow_col = (255, 35, 10, 225)
-        outline_col = (75, 4, 4, 255)
-        rim_col = (255, 245, 240, 230)
+        top_rgb = (255, 236, 118)
+        mid1_rgb = (255, 162, 18)
+        mid2_rgb = (232, 54, 6)
+        bot_rgb = (158, 10, 4)
+        glow_col = (255, 45, 6, 235)
+        extrude_start = (112, 14, 4)
+        extrude_end = (34, 4, 2)
+        outline_col = (44, 4, 2, 255)
+        rim_col = (255, 235, 165, 235)
 
-    # 1. Deep 3D drop shadow
+    # 1. Wide soft drop shadow behind the 3D block
     shadow_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
     sd = ImageDraw.Draw(shadow_layer)
-    for off in (8, 5):
-        _draw_mixed_line(sd, pad + off, pad + off + 2, text, si_font, en_font, fill=(0, 0, 0, 200), stroke_w=8, stroke_fill=(0, 0, 0, 220))
-    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=4))
+    _draw_mixed_line(sd, pad + 13, pad + 15, text, si_font, en_font, fill=(0, 0, 0, 230), stroke_w=10, stroke_fill=(0, 0, 0, 235))
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=7))
 
-    # 2. Fiery outer glow
+    # 2. Blazing outer fiery aura
     glow_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow_layer)
-    _draw_mixed_line(gd, pad, pad, text, si_font, en_font, fill=glow_col, stroke_w=10, stroke_fill=glow_col)
-    glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=9))
+    _draw_mixed_line(gd, pad + 2, pad + 2, text, si_font, en_font, fill=glow_col, stroke_w=13, stroke_fill=glow_col)
+    glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=12))
 
-    # 3. Thick dark outer stroke + subtle bright rim
+    # 3. True 3D Extruded Block Depth (11 stepped layers)
+    extrude_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    ed = ImageDraw.Draw(extrude_layer)
+    depth_steps = 11
+    for step in range(depth_steps, 0, -1):
+        ratio = step / float(depth_steps)
+        col = tuple(int(extrude_start[k] + (extrude_end[k] - extrude_start[k]) * ratio) for k in range(3)) + (255,)
+        dx = int(round(step * 0.72))
+        dy = int(round(step * 1.05))
+        _draw_mixed_line(ed, pad + dx, pad + dy, text, si_font, en_font, fill=col, stroke_w=5, stroke_fill=col)
+
+    # 4. Crisp dark outline + bright golden top bevel rim
     stroke_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
     std = ImageDraw.Draw(stroke_layer)
-    _draw_mixed_line(std, pad, pad, text, si_font, en_font, fill=outline_col, stroke_w=7, stroke_fill=outline_col)
-    _draw_mixed_line(std, pad, pad - 1, text, si_font, en_font, fill=rim_col, stroke_w=2, stroke_fill=rim_col)
+    _draw_mixed_line(std, pad, pad, text, si_font, en_font, fill=outline_col, stroke_w=6, stroke_fill=outline_col)
+    _draw_mixed_line(std, pad, pad - 2, text, si_font, en_font, fill=rim_col, stroke_w=2, stroke_fill=rim_col)
 
-    # 4. Crisp vertical gradient fill masked by the exact Sinhala glyphs
+    # 5. Metallic 4-stop fiery gradient face masked by exact Sinhala glyphs
     mask = Image.new("L", (lw, lh), 0)
     md = ImageDraw.Draw(mask)
     _draw_mixed_line(md, pad, pad, text, si_font, en_font, fill=255, stroke_w=0)
-    grad = _make_vertical_gradient(lw, lh, top_rgb, mid_rgb, bot_rgb)
+    grad = _make_metallic_fire_gradient(lw, lh, top_rgb, mid1_rgb, mid2_rgb, bot_rgb)
     fill_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
     fill_layer.paste(grad, (0, 0), mask)
 
     out = Image.alpha_composite(shadow_layer, glow_layer)
+    out = Image.alpha_composite(out, extrude_layer)
     out = Image.alpha_composite(out, stroke_layer)
     out = Image.alpha_composite(out, fill_layer)
     return out
 
 
+def _add_fiery_sparks(canvas, x0, y0, x1, y1, seed_str="horror"):
+    """Scatter glowing golden-orange floating ember sparks around the 3D headline."""
+    import random
+    rng = random.Random(hash(seed_str) & 0xFFFFFFFF)
+    sparks_glow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    sparks_core = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    gd = ImageDraw.Draw(sparks_glow)
+    cd = ImageDraw.Draw(sparks_core)
+    for _ in range(38):
+        sx = rng.randint(max(10, x0), min(canvas.width - 10, x1))
+        sy = rng.randint(max(10, y0), min(canvas.height - 10, y1))
+        length = rng.uniform(4.0, 15.0)
+        angle = rng.uniform(-1.1, -0.25)
+        ex = sx + math.cos(angle) * length
+        ey = sy + math.sin(angle) * length
+        w_core = rng.choice([2, 2, 3])
+        gd.line([(sx, sy), (ex, ey)], fill=(255, 95, 10, 210), width=w_core + 4)
+        cd.line([(sx, sy), (ex, ey)], fill=(255, 238, 150, 245), width=w_core)
+    sparks_glow = sparks_glow.filter(ImageFilter.GaussianBlur(radius=4))
+    out = Image.alpha_composite(canvas, sparks_glow)
+    out = Image.alpha_composite(out, sparks_core)
+    return out
+
+
 def _render_caution_tape_banner(tape_text, si_path, en_path, tape_w=760, tape_h=96):
     """
-    Build the iconic yellow-and-black diagonal hazard caution tape banner with bold
-    pitch-black Sinhala sub-hook text centered inside (pure Pillow).
+    Weathered, torn-edge yellow-and-black diagonal hazard caution tape banner with
+    subtle grunge scuffs and bold pitch-black Sinhala sub-hook centered inside (pure Pillow).
     """
+    import random
+    rng = random.Random(hash(tape_text) & 0xFFFFFFFF)
     strip = Image.new("RGBA", (tape_w, tape_h), (0, 0, 0, 0))
     td = ImageDraw.Draw(strip)
 
     # Rich hazard yellow base with subtle vertical shading
     for y in range(tape_h):
         ratio = y / float(max(1, tape_h - 1))
-        r = int(248 - 22 * ratio)
-        g = int(206 - 30 * ratio)
-        b = int(28 - 10 * ratio)
-        td.line([(0, y), (tape_w, y)], fill=(r, g, b, 250))
+        r = int(246 - 26 * ratio)
+        g = int(202 - 34 * ratio)
+        b = int(22 - 10 * ratio)
+        td.line([(0, y), (tape_w, y)], fill=(r, g, b, 252))
 
     # Diagonal black hazard stripes along top & bottom 14px borders
     border_h = 14
     stripe_w = 24
     for x in range(-tape_h, tape_w + tape_h, stripe_w * 2):
-        # Top hazard teeth
         td.polygon(
             [(x, 0), (x + stripe_w, 0), (x + stripe_w - border_h, border_h), (x - border_h, border_h)],
             fill=(14, 14, 16, 255),
         )
-        # Bottom hazard teeth
         td.polygon(
             [(x, tape_h - border_h), (x + stripe_w, tape_h - border_h), (x + stripe_w - border_h, tape_h), (x - border_h, tape_h)],
             fill=(14, 14, 16, 255),
         )
 
-    # Bold diagonal stripes at left & right edges for authentic caution tape framing
+    # Bold diagonal hazard framing stripes at left & right edges
     for x in range(-20, 56, stripe_w * 2):
         td.polygon(
             [(x, 0), (x + stripe_w, 0), (x + stripe_w - tape_h, tape_h), (x - tape_h, tape_h)],
-            fill=(14, 14, 16, 235),
+            fill=(14, 14, 16, 238),
         )
     for x in range(tape_w - 28, tape_w + 100, stripe_w * 2):
         td.polygon(
             [(x, 0), (x + stripe_w, 0), (x + stripe_w - tape_h, tape_h), (x - tape_h, tape_h)],
-            fill=(14, 14, 16, 235),
+            fill=(14, 14, 16, 238),
         )
 
+    # Ultra-subtle weathered scuffs strictly along top/bottom margins (keeps center Sinhala text 100% spotless)
+    for _ in range(28):
+        gx = rng.randint(14, tape_w - 14)
+        gy = rng.choice([rng.randint(13, 21), rng.randint(tape_h - 21, tape_h - 13)])
+        gr = rng.randint(2, 6)
+        td.ellipse([gx - gr, gy - 2, gx + gr, gy + 2], fill=(45, 34, 14, rng.randint(18, 38)))
+
     # Subtle inner border rules
-    td.line([(0, border_h), (tape_w, border_h)], fill=(20, 20, 22, 180), width=2)
-    td.line([(0, tape_h - border_h), (tape_w, tape_h - border_h)], fill=(20, 20, 22, 180), width=2)
+    td.line([(0, border_h), (tape_w, border_h)], fill=(20, 20, 22, 185), width=2)
+    td.line([(0, tape_h - border_h), (tape_w, tape_h - border_h)], fill=(20, 20, 22, 185), width=2)
 
     # Auto-fit bold black Sinhala text cleanly inside the pure-yellow center zone
-    left_safe = 72
-    right_safe = tape_w - 132
+    left_safe = 74
+    right_safe = tape_w - 138
     max_tw = max(260, right_safe - left_safe)
     best_si = best_en = ImageFont.load_default()
-    best_sz = 42
     for sz in range(44, 24, -2):
         try:
             sf = ImageFont.truetype(si_path, sz)
@@ -2872,7 +3033,7 @@ def _render_caution_tape_banner(tape_text, si_path, en_path, tape_w=760, tape_h=
         except Exception:
             break
         if _measure_mixed_width(td, tape_text, sf, ef) <= max_tw:
-            best_si, best_en, best_sz = sf, ef, sz
+            best_si, best_en = sf, ef
             break
 
     tw = _measure_mixed_width(td, tape_text, best_si, best_en)
@@ -2880,13 +3041,26 @@ def _render_caution_tape_banner(tape_text, si_path, en_path, tape_w=760, tape_h=
     th = tb[3] - tb[1]
     tx = left_safe + (max_tw - tw) // 2
     ty = (tape_h - th) // 2 - tb[1] - 2
-    _draw_mixed_line(td, tx, ty, tape_text, best_si, best_en, fill=(12, 12, 14, 255), stroke_w=1, stroke_fill=(12, 12, 14, 255))
+    _draw_mixed_line(td, tx, ty, tape_text, best_si, best_en, fill=(10, 10, 12, 255), stroke_w=1, stroke_fill=(10, 10, 12, 255))
+
+    # Torn jagged right edge mask for authentic weathered hazard tape look
+    tear_mask = Image.new("L", (tape_w, tape_h), 255)
+    tmd = ImageDraw.Draw(tear_mask)
+    tear_pts = [(tape_w, 0)]
+    for y in range(0, tape_h + 1, 8):
+        tear_pts.append((tape_w - rng.randint(2, 18), min(tape_h, y)))
+    tear_pts.append((tape_w, tape_h))
+    tmd.polygon(tear_pts, fill=0)
+    # Apply tear mask to strip alpha channel
+    orig_alpha = strip.getchannel("A")
+    combined_alpha = Image.composite(orig_alpha, Image.new("L", (tape_w, tape_h), 0), tear_mask)
+    strip.putalpha(combined_alpha)
 
     # Add soft drop shadow around the tape before rotating
     pad = 24
     canvas = Image.new("RGBA", (tape_w + pad * 2, tape_h + pad * 2), (0, 0, 0, 0))
     sh = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    ImageDraw.Draw(sh).rectangle([pad + 5, pad + 8, pad + tape_w + 5, pad + tape_h + 8], fill=(0, 0, 0, 195))
+    ImageDraw.Draw(sh).rectangle([pad + 5, pad + 8, pad + tape_w - 6, pad + tape_h + 8], fill=(0, 0, 0, 205))
     sh = sh.filter(ImageFilter.GaussianBlur(radius=7))
     canvas = Image.alpha_composite(canvas, sh)
     canvas.paste(strip, (pad, pad), strip)
@@ -2895,11 +3069,11 @@ def _render_caution_tape_banner(tape_text, si_path, en_path, tape_w=760, tape_h=
 
 def make_thumb(video, thumb_path, title="භයානක අභිරහස් කතාව", orig_title=None, thumb_hook=None, story_context=""):
     """
-    Generate a Viral Dark Graphic-Novel / Movie-Poster 1280x720 Horror Thumbnail:
-    - 100% story-specific painterly horror illustration on the right half
-    - ZERO 'SCP' text or badges anywhere!
-    - Angled 2-line fiery 3D gradient Sinhala headline (Gold-Fire + White-Crimson glow)
-    - Tilted yellow-and-black hazard caution tape banner underneath with bold black Sinhala sub-hook
+    Generate an Advanced @thugnail 1280x720 Horror Thumbnail:
+    - 100% story-specific dark graphic-novel horror illustration (right 55% action, left 45% dark space)
+    - ZERO 'SCP' text, codes, or badges anywhere!
+    - Chunky 3D extruded metallic golden-to-crimson Sinhala headline tilted upward + glowing ember sparks
+    - Weathered, torn-edge diagonal yellow/black hazard caution tape underneath with bold black Sinhala sub-hook
     """
     w, h = 1280, 720
     raw_bg = thumb_path + "_raw_bg.jpg"
@@ -2938,7 +3112,7 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         )
 
     try:
-        # 1. Full-bleed crisp high-contrast artwork across entire 1280x720 canvas
+        # 1. Full-bleed crisp high-contrast dark graphic-novel artwork across 1280x720
         art_im = Image.open(raw_bg).convert("RGB")
         scale = max(w / art_im.width, h / art_im.height)
         nw, nh = int(round(art_im.width * scale)), int(round(art_im.height * scale))
@@ -2946,19 +3120,19 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         left = (nw - w) // 2
         top = (nh - h) // 2
         art_im = art_im.crop((left, top, left + w, top + h))
-        art_im = ImageEnhance.Contrast(art_im).enhance(1.15)
-        art_im = ImageEnhance.Color(art_im).enhance(1.14)
-        art_im = ImageEnhance.Sharpness(art_im).enhance(1.22)
+        art_im = ImageEnhance.Contrast(art_im).enhance(1.16)
+        art_im = ImageEnhance.Color(art_im).enhance(1.15)
+        art_im = ImageEnhance.Sharpness(art_im).enhance(1.25)
         canvas = art_im.convert("RGBA")
 
-        # 2. Smooth left-side dark atmospheric scrim so fiery headline & hazard tape pop cleanly
+        # 2. Smooth left-side dark atmospheric scrim so 3D fiery headline & hazard tape pop cleanly
         scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         sd = ImageDraw.Draw(scrim)
-        grad_end = int(w * 0.58)
+        grad_end = int(w * 0.56)
         for x in range(grad_end):
             ratio = 1.0 - (x / float(grad_end))
-            alpha = int(195 * (ratio ** 1.35))
-            sd.line([(x, 0), (x, h)], fill=(5, 7, 10, alpha))
+            alpha = int(198 * (ratio ** 1.35))
+            sd.line([(x, 0), (x, h)], fill=(4, 6, 10, alpha))
         canvas = Image.alpha_composite(canvas, scrim)
 
         sinhala_fonts = [
@@ -2974,16 +3148,16 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         si_path = next((p for p in sinhala_fonts if os.path.exists(p)), FONT_PATH)
         en_path = next((p for p in en_candidates if os.path.exists(p)), FONT_PATH)
 
-        # 3. Fit main_si into 2 HUGE balanced lines (108px down to 56px)
+        # 3. Fit main_si into 2 HUGE chunky balanced lines (114px down to 58px)
         tmp_d = ImageDraw.Draw(canvas)
-        max_head_w = 680
+        max_head_w = 660
         best_lines = [main_si]
         best_si_f = best_en_f = ImageFont.load_default()
-        best_sz = 76
-        for sz in range(108, 56, -4):
+        best_sz = 82
+        for sz in range(114, 56, -4):
             try:
                 sf = ImageFont.truetype(si_path, sz)
-                ef = ImageFont.truetype(en_path, max(36, sz - 4))
+                ef = ImageFont.truetype(en_path, max(38, sz - 4))
             except Exception:
                 break
             pair = _split_balanced_two_lines(tmp_d, main_si, sf, ef)
@@ -2991,14 +3165,14 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
                 best_lines, best_si_f, best_en_f, best_sz = pair, sf, ef, sz
                 break
 
-        # Render fiery 3D lines onto a combined headline plate, then tilt upward (+5.5 deg)
+        # Render 3D extruded metallic fiery lines onto headline plate, then tilt upward (+5.5 deg)
         line_imgs = []
         for idx_ln, ln in enumerate(best_lines):
-            pal = "gold" if (idx_ln == 0 and len(best_lines) > 1) else "crimson"
+            pal = "gold_fire" if (idx_ln == 0 and len(best_lines) > 1) else "molten_crimson"
             line_imgs.append(_render_fiery_text_line(ln, best_si_f, best_en_f, palette=pal))
 
         plate_w = max(im.width for im in line_imgs) + 20
-        step_y = int(best_sz * 1.18)
+        step_y = int(best_sz * 1.16)
         plate_h = step_y * (len(line_imgs) - 1) + line_imgs[-1].height + 20
         plate = Image.new("RGBA", (plate_w, plate_h), (0, 0, 0, 0))
         cur_y = 0
@@ -3008,15 +3182,25 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
             cur_y += step_y
 
         tilted_head = plate.rotate(5.5, resample=Image.BICUBIC, expand=True)
-        head_x = max(14, 48 - (tilted_head.width - plate_w) // 4)
-        head_y = max(36, 125 - (tilted_head.height - plate_h) // 4)
+        head_x = max(10, 40 - (tilted_head.width - plate_w) // 4)
+        head_y = max(28, 112 - (tilted_head.height - plate_h) // 4)
         canvas.alpha_composite(tilted_head, (head_x, head_y))
 
-        # 4. Diagonal Yellow/Black Hazard Caution Tape Ribbon underneath the headline!
-        tape_banner = _render_caution_tape_banner(tape_si, si_path, en_path, tape_w=760, tape_h=94)
+        # Add subtle glowing floating fire ember sparks around the 3D headline!
+        canvas = _add_fiery_sparks(
+            canvas,
+            head_x + 15,
+            head_y + 15,
+            head_x + tilted_head.width - 15,
+            head_y + tilted_head.height - 10,
+            seed_str=main_si,
+        )
+
+        # 4. Weathered, torn-edge Diagonal Yellow/Black Hazard Caution Tape Ribbon underneath!
+        tape_banner = _render_caution_tape_banner(tape_si, si_path, en_path, tape_w=750, tape_h=94)
         tilted_tape = tape_banner.rotate(7.0, resample=Image.BICUBIC, expand=True)
-        tape_x = -42
-        tape_y = min(h - tilted_tape.height + 18, head_y + tilted_head.height - 52)
+        tape_x = -40
+        tape_y = min(h - tilted_tape.height + 16, head_y + tilted_head.height - 56)
         canvas.alpha_composite(tilted_tape, (tape_x, tape_y))
 
         canvas.convert("RGB").save(thumb_path, "JPEG", quality=95)
@@ -3163,6 +3347,183 @@ def upload_to_youtube_v3(video_path, thumb_path, yt_title, yt_desc, yt_tags):
 
 
 # ==================================================================
+# Publisher 3: PublishQ API (Auto-Schedule YouTube at 6:00 PM SLT)
+# ==================================================================
+def _compute_next_publishq_schedule_utc():
+    """
+    Compute the next scheduled publish time in ISO-8601 UTC for PUBLISHQ_SCHEDULE_TIME
+    (default 18:00 = 6:00 PM Sri Lanka Time, UTC+05:30).
+    If current Sri Lanka time is within 15 min of or past 6:00 PM, schedules for tomorrow 6:00 PM.
+    """
+    tz_local = timezone(timedelta(hours=PUBLISHQ_TZ_OFFSET))
+    now_local = datetime.now(tz_local)
+    try:
+        hh, mm = [int(x) for x in PUBLISHQ_SCHEDULE_TIME.split(":", 1)]
+    except Exception:
+        hh, mm = 18, 0
+    target_local = now_local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if target_local <= now_local + timedelta(minutes=15):
+        target_local += timedelta(days=1)
+    target_utc = target_local.astimezone(timezone.utc)
+    return target_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), target_local.strftime("%Y-%m-%d %I:%M %p SLT")
+
+
+def _publishq_upload_media(file_path, mime_type, headers):
+    """
+    Upload video (up to 4 GB via signed storage URL, or <=95 MB direct multipart)
+    or thumbnail JPEG/PNG to PublishQ and return its media ID.
+    """
+    file_size = os.path.getsize(file_path)
+    filename = os.path.basename(file_path)
+
+    if file_size <= 95 * 1024 * 1024:
+        with open(file_path, "rb") as f:
+            r = requests.post(
+                "https://publishq.com/api/v1/media",
+                headers=headers,
+                files={"file": (filename, f, mime_type)},
+                timeout=300,
+            )
+        if r.status_code not in (200, 201):
+            raise Exception(f"PublishQ direct media upload failed (HTTP {r.status_code}): {r.text[:200]}")
+        data = r.json()
+        mid = data.get("id") or (data.get("media") or {}).get("id") or (data.get("data") or {}).get("id")
+        if not mid:
+            raise Exception(f"PublishQ media upload returned no id: {str(data)[:200]}")
+        return mid
+
+    # Large video (> 95 MB, up to 4 GB): signed storage upload
+    r = requests.post(
+        "https://publishq.com/api/v1/media/uploads",
+        headers={**headers, "Content-Type": "application/json"},
+        json={"filename": filename, "contentType": mime_type, "fileSize": file_size},
+        timeout=60,
+    )
+    if r.status_code not in (200, 201):
+        raise Exception(f"PublishQ signed upload init failed (HTTP {r.status_code}): {r.text[:200]}")
+    data = r.json()
+    mid = data.get("id") or (data.get("media") or {}).get("id") or (data.get("data") or {}).get("id")
+    upload_url = data.get("uploadUrl") or (data.get("data") or {}).get("uploadUrl")
+    if not mid or not upload_url:
+        raise Exception(f"PublishQ signed upload missing id/uploadUrl: {str(data)[:200]}")
+
+    with open(file_path, "rb") as f:
+        put_r = requests.put(
+            upload_url,
+            headers={"Content-Type": mime_type},
+            data=f,
+            timeout=900,
+        )
+    if put_r.status_code not in (200, 201, 204):
+        raise Exception(f"PublishQ storage PUT failed (HTTP {put_r.status_code}): {put_r.text[:200]}")
+    return mid
+
+
+def _trim_youtube_tags_for_publishq(tags, max_total_chars=480):
+    clean = []
+    seen = set()
+    used = 0
+    for raw in tags or []:
+        t = re.sub(r"[<>]", "", str(raw or "")).strip()[:30]
+        if not t or t.lower() in seen:
+            continue
+        cost = len(t) + (2 if " " in t else 0) + (1 if clean else 0)
+        if used + cost > max_total_chars:
+            break
+        clean.append(t)
+        seen.add(t.lower())
+        used += cost
+    return clean
+
+
+def upload_to_publishq(video_path, thumb_path, yt_title, yt_desc, yt_tags):
+    if not PUBLISHQ_API_KEY:
+        print("PUBLISHQ_API_KEY not set — skipping PublishQ YouTube scheduling.")
+        return None
+
+    headers = {"Authorization": f"Bearer {PUBLISHQ_API_KEY}"}
+    account_id = PUBLISHQ_ACCOUNT_ID
+
+    if not account_id:
+        r = requests.get(
+            "https://publishq.com/api/v1/accounts",
+            headers=headers,
+            params={"platform": "YOUTUBE"},
+            timeout=30,
+        )
+        if r.status_code != 200:
+            raise Exception(f"PublishQ list accounts failed (HTTP {r.status_code}): {r.text[:200]}")
+        accounts = r.json().get("accounts") or r.json().get("data") or []
+        if not accounts:
+            raise Exception("No connected YouTube channel found in PublishQ! Connect your YouTube channel at publishq.com first.")
+        account_id = accounts[0].get("id")
+        ch_name = accounts[0].get("platformName") or accounts[0].get("platformUsername") or account_id
+        print(f"PublishQ YouTube channel detected: {ch_name}")
+
+    print("Uploading video to PublishQ...")
+    video_media_id = _publishq_upload_media(video_path, "video/mp4", headers)
+    print(f"PublishQ video uploaded (mediaId={video_media_id}).")
+
+    thumb_media_id = None
+    if thumb_path and os.path.exists(thumb_path):
+        try:
+            print("Uploading custom thumbnail to PublishQ...")
+            thumb_media_id = _publishq_upload_media(thumb_path, "image/jpeg", headers)
+            print(f"PublishQ thumbnail uploaded (thumbnailMediaId={thumb_media_id}).")
+        except Exception as te:
+            print(f"PublishQ thumbnail upload note: {str(te)[:140]}")
+
+    scheduled_utc, scheduled_local_str = _compute_next_publishq_schedule_utc()
+    safe_title = _sanitize_youtube_text(yt_title, 99)
+    safe_desc = _sanitize_youtube_text(yt_desc, 4950)
+    safe_tags = _trim_youtube_tags_for_publishq(yt_tags)
+
+    yt_settings = {
+        "description": safe_desc,
+        "privacyStatus": YOUTUBE_PRIVACY or "public",
+        "categoryId": YOUTUBE_CATEGORY_ID or "24",
+        "tags": safe_tags,
+        "madeForKids": False,
+        "containsSyntheticMedia": False,
+    }
+    if thumb_media_id:
+        yt_settings["thumbnailMediaId"] = thumb_media_id
+
+    payload = {
+        "content": safe_title,
+        "mediaIds": [video_media_id],
+        "scheduledAt": scheduled_utc,
+        "accounts": [
+            {
+                "accountId": account_id,
+                "platformSpecificSettings": yt_settings,
+            }
+        ],
+    }
+
+    print(f"Scheduling YouTube video via PublishQ for {scheduled_local_str} ({scheduled_utc})...")
+    pr = requests.post(
+        "https://publishq.com/api/v1/posts",
+        headers={**headers, "Content-Type": "application/json"},
+        json=payload,
+        timeout=60,
+    )
+    if pr.status_code not in (200, 201):
+        raise Exception(f"PublishQ create scheduled post failed (HTTP {pr.status_code}): {pr.text[:300]}")
+
+    resp_json = pr.json()
+    post_id = resp_json.get("id") or (resp_json.get("post") or {}).get("id") or (resp_json.get("data") or {}).get("id")
+    print(f"PublishQ YouTube video SCHEDULED! Time: {scheduled_local_str} | Post ID: {post_id}")
+    if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+        _tg_send_text(
+            f"📅 YouTube වීඩියෝව PublishQ හරහා Schedule කළා!\n"
+            f"🎬 {safe_title}\n"
+            f"⏰ Publish වෙලාව: {scheduled_local_str}"
+        )
+    return post_id or "scheduled"
+
+
+# ==================================================================
 # Pipeline Runner & Self-Test
 # ==================================================================
 def process(vid, skip_upload=False, enable_review=True):
@@ -3194,13 +3555,30 @@ def process(vid, skip_upload=False, enable_review=True):
 
         sent_tg = False
         sent_yt = None
+        sent_pq = None
+
+        # 1. Send finished video + thumbnail to Telegram FIRST so user can preview before YouTube upload
         if TELEGRAM_CHAT_ID:
             sent_tg = upload_to_telegram(out, thumb, yt_title, yt_desc, vid)
-        if YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN:
-            sent_yt = upload_to_youtube_v3(out, thumb, yt_title, yt_desc, yt_tags)
-        if not sent_tg and not sent_yt:
+
+        # 2. Ask explicit /ok permission on Telegram before uploading/scheduling to YouTube
+        has_yt_dest = bool(PUBLISHQ_API_KEY or (YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN))
+        if has_yt_dest:
+            sched_preview = ""
+            if PUBLISHQ_API_KEY:
+                _, sched_preview = _compute_next_publishq_schedule_utc()
+            yt_allowed = confirm_youtube_upload_via_telegram(vid, yt_title, scheduled_str=sched_preview) if enable_review else True
+            if yt_allowed:
+                if PUBLISHQ_API_KEY:
+                    sent_pq = upload_to_publishq(out, thumb, yt_title, yt_desc, yt_tags)
+                if YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN:
+                    sent_yt = upload_to_youtube_v3(out, thumb, yt_title, yt_desc, yt_tags)
+            else:
+                print("Skipped YouTube upload/scheduling per Telegram permission step.")
+
+        if not sent_tg and not sent_yt and not sent_pq and not has_yt_dest:
             raise Exception(
-                "No upload destination configured! Set Telegram secrets and/or YouTube Data API v3 secrets."
+                "No upload destination configured! Set PUBLISHQ_API_KEY, Telegram secrets, and/or YouTube Data API v3 secrets."
             )
 
 
