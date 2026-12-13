@@ -2,8 +2,8 @@ name: Dr Bob Sinhala Horror Bot (Telegram + YouTube)
 
 on:
   schedule:
-    # Runs once daily at 12:30 UTC (6:00 PM Sri Lanka Time)
-    - cron: "30 12 * * *"
+    # Runs once daily at 10:30 UTC (4:00 PM Sri Lanka Time) so it's reviewed & ready for 6:00 PM publish
+    - cron: "30 10 * * *"
   workflow_dispatch:
     inputs:
       custom_video_url:
@@ -21,7 +21,7 @@ permissions:
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 120
 
     steps:
       - name: Checkout repository
@@ -52,15 +52,30 @@ jobs:
           MAX_VIDEO_DURATION: "1800"
           CHANNEL_SCAN_LIMIT: "200"
 
-          # Natural Deep Sinhala Male Voice (Edge-TTS — 100% Free, Non-Robotic)
+          # Voice & Background Music Settings
           TTS_VOICE: "si-LK-SameeraNeural"
-          TTS_PITCH: "-4Hz"
-          TTS_RATE: "-2%"
+          TTS_PITCH: "-1Hz"
+          TTS_RATE: "-3%"
           WORDS_PER_SECOND: "2.25"
           SPOOKY_AUDIO_FX: "true"
           ADD_DARK_AMBIENCE: "true"
+          BGM_FILE: "bgm (11).mp3"
+          BGM_VOLUME: "0.26"
+          BGM_DUCKING: "true"
 
-          # YouTube Upload Settings
+          # Telegram Interactive Script Review (20 min auto-proceed) & Pre-Upload Approval
+          TELEGRAM_SCRIPT_REVIEW: "true"
+          TELEGRAM_REVIEW_TIMEOUT_SEC: "1200"
+          TELEGRAM_REVIEW_ON_TIMEOUT: "proceed"
+          TELEGRAM_UPLOAD_APPROVAL: "true"
+          TELEGRAM_UPLOAD_TIMEOUT_SEC: "1200"
+
+          # PublishQ Auto-Schedule to YouTube (6:00 PM Sri Lanka Time)
+          PUBLISHQ_API_KEY: ${{ secrets.PUBLISHQ_API_KEY }}
+          PUBLISHQ_SCHEDULE_TIME: "18:00"
+          PUBLISHQ_TZ_OFFSET: "5.5"
+
+          # YouTube Metadata Settings
           YOUTUBE_CATEGORY_ID: "24"
           YOUTUBE_PRIVACY: "public"
 
@@ -82,7 +97,7 @@ jobs:
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
 
-          # YouTube Data API v3 Secrets (Optional until configured)
+          # YouTube Data API v3 Secrets (Optional fallback)
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
