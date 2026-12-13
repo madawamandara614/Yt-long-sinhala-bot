@@ -172,10 +172,10 @@ VOICE_PITCH = os.getenv("TTS_PITCH", "-1Hz").strip()
 VOICE_RATE = os.getenv("TTS_RATE", "-3%").strip()
 SPOOKY_AUDIO_FX = os.getenv("SPOOKY_AUDIO_FX", "true").lower() == "true"
 ADD_DARK_AMBIENCE = os.getenv("ADD_DARK_AMBIENCE", "true").lower() == "true"
-BGM_FILE = os.getenv("BGM_FILE", "bgm(11).mp3").strip()        # Put bgm.mp3 (or bgm.wav) in your GitHub repo root!
-BGM_YOUTUBE_URL = os.getenv("BGM_YOUTUBE_URL", "https://www.youtube.com/watch?v=MzqTs315WAM").strip()  # Auto-fetch No-Copyright Horror BGM from YouTube
+BGM_FILE = os.getenv("BGM_FILE", "bgm (11).mp3").strip()   # Auto-detects bgm.mp3, bgm (11).mp3, or any bgm*.mp3 in repo root!
+BGM_YOUTUBE_URL = os.getenv("BGM_YOUTUBE_URL", "https://www.youtube.com/watch?v=MzqTs315WAM").strip()  # Fallback No-Copyright Horror BGM from YouTube
 BGM_URL = os.getenv("BGM_URL", "").strip()                 # Optional direct MP3/WAV download URL for background music
-BGM_VOLUME = float(os.getenv("BGM_VOLUME", "0.14"))        # Clean narrator-to-BGM balance (0.10 - 0.22 recommended)
+BGM_VOLUME = float(os.getenv("BGM_VOLUME", "0.26"))        # Clearly audible horror BGM under narration (0.18 - 0.35 recommended)
 BGM_DUCKING = os.getenv("BGM_DUCKING", "true").lower() == "true"  # Auto-duck music slightly while narrator speaks
 WORDS_PER_SECOND = float(os.getenv("WORDS_PER_SECOND", "2.25"))
 
@@ -2206,14 +2206,26 @@ def _resolve_bgm_file(wd):
     2. Direct MP3/WAV from BGM_URL (if set)
     3. Auto-download from BGM_YOUTUBE_URL (defaults to SCP-x7x Horror No-Copyright)
     """
+    base_dir = os.path.dirname(os.path.abspath(__file__))
     candidates = []
     if BGM_FILE:
         candidates.append(BGM_FILE)
-    for name in ("bgm.mp3", "bgm.wav", "bgm.m4a", "bgm.ogg", "background.mp3"):
+        candidates.append(os.path.join(base_dir, BGM_FILE))
+    for name in ("bgm.mp3", "bgm (11).mp3", "bgm.wav", "bgm.m4a", "bgm.ogg", "background.mp3"):
         candidates.append(name)
+        candidates.append(os.path.join(base_dir, name))
         candidates.append(os.path.join("assets", name))
+    # Auto-detect any bgm*.mp3 / bgm*.wav / *.mp3 file placed in repo root (handles spaces/numbers like 'bgm (11).mp3')
+    for search_dir in (".", base_dir, "assets"):
+        if os.path.isdir(search_dir):
+            for pat in ("bgm*.mp3", "bgm*.wav", "bgm*.m4a", "BGM*.mp3", "*.mp3"):
+                for match in sorted(glob.glob(os.path.join(search_dir, pat))):
+                    if os.path.basename(match).lower().startswith(("yt_bgm", "output_", "test_")):
+                        continue
+                    candidates.append(match)
     for c in candidates:
         if c and os.path.isfile(c) and os.path.getsize(c) > 4096:
+            print(f"Found local BGM file: {os.path.basename(c)}")
             return os.path.abspath(c)
 
     if BGM_URL:
@@ -2277,9 +2289,9 @@ def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
             afilter = (
                 f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.22,asplit=2[v_main][v_sc];"
                 f"[1:a]aresample=44100,aformat=channel_layouts=stereo,"
-                f"highpass=f=45,lowpass=f=12000,equalizer=f=1800:t=q:w=1.2:g=-3.5,"
+                f"highpass=f=40,lowpass=f=13000,equalizer=f=2000:t=q:w=1.2:g=-2.0,"
                 f"volume={bgm_vol:.3f},atrim=0:{total_voice_dur:.3f},asetpts=PTS-STARTPTS[bgm_pre];"
-                f"[bgm_pre][v_sc]sidechaincompress=threshold=0.025:ratio=3.2:attack=25:release=380:makeup=1.0[bgm_duck];"
+                f"[bgm_pre][v_sc]sidechaincompress=threshold=0.045:ratio=2.0:attack=30:release=420:makeup=1.0[bgm_duck];"
                 f"[v_main][bgm_duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
                 f"afade=t=in:st=0:d=0.06,afade=t=out:st={fade_out_st:.3f}:d=1.2,"
                 f"alimiter=limit=0.95[aout]"
