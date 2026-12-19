@@ -114,6 +114,17 @@ GEMINI_MODELS = [
     if m.strip()
 ]
 
+# Full-Story Coherence Fix Models (High-Output 64K models: Neon -> Hydrogen -> Flash fallback)
+ENABLE_FULL_STORY_FIX = os.getenv("ENABLE_FULL_STORY_FIX", "true").lower() == "true"
+GEMINI_FULL_FIX_MODELS = [
+    m.strip()
+    for m in os.getenv(
+        "GEMINI_FULL_FIX_MODELS",
+        "gemini-4-neon,gemini-4-hydrogen,gemini-3.8-flash",
+    ).split(",")
+    if m.strip()
+]
+
 # Native AI Voice models (Google AI Studio Free Tier — uses same GEMINI_API_KEY!)
 GEMINI_TTS_MODELS = [
     m.strip()
@@ -988,15 +999,16 @@ def transcribe_long_audio_groq(video_path, wd):
 # ==================================================================
 # AI Storyteller: Gemini API (Primary — Best Sinhala) -> Groq Fallback
 # ==================================================================
-def gemini_generate(system_prompt, user_prompt, max_tokens=4096, temperature=None):
+def gemini_generate(system_prompt, user_prompt, max_tokens=4096, temperature=None, models=None, timeout=55):
     global _GEMINI_KEY_IDX
     if not GEMINI_API_KEYS:
         raise Exception("GEMINI_API_KEY is not set.")
     last_err = None
     num_keys = len(GEMINI_API_KEYS)
     safe_max_tokens = max(int(max_tokens or 1024), 768)
+    model_list = models if models else GEMINI_MODELS
 
-    for model in GEMINI_MODELS:
+    for model in model_list:
         for attempt in range(num_keys):
             key = GEMINI_API_KEYS[(_GEMINI_KEY_IDX + attempt) % num_keys]
             endpoint = (
@@ -1013,7 +1025,7 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=4096, temperature=Non
                 "generationConfig": gen_cfg,
             }
             try:
-                r = requests.post(endpoint, headers=headers, json=payload, timeout=55)
+                r = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
                 if r.status_code == 429:
                     last_err = f"{model} rate-limited (429)"
                     _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
@@ -1384,6 +1396,85 @@ def write_continuous_sinhala_story(chapters, title):
         sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", script) if s.strip()]
         prev_tail = " ".join(sents[-2:])[-300:] if sents else script[-220:]
         time.sleep(0.8)
+
+    return story_chapters
+
+
+def fix_full_sinhala_story(chapters, story_chapters, title):
+    """
+    Post-Generation Full-Story Coherence & Error-Fix Pass (Gemini 4 Neon / Hydrogen -> 3.8 Flash):
+    After all frames are written, sends the ENTIRE multi-frame script in ONE high-output (64K) call
+    to fix cross-frame inconsistencies, plot holes, repeated details, awkward transitions,
+    cut-off sentences, and any leftover English/digits while preserving exact === FRAME N === structure
+    and per-frame word counts.
+    """
+    if not ENABLE_FULL_STORY_FIX or not GEMINI_API_KEYS or len(story_chapters) <= 1:
+        return story_chapters
+
+    packed_lines = []
+    for idx, (ch, text) in enumerate(zip(chapters, story_chapters), start=1):
+        cur_w = len((text or "").split())
+        target_w = max(25, int(ch["duration"] * WORDS_PER_SECOND))
+        packed_lines.append(
+            f"=== FRAME {idx} [{int(ch['start'])}s - {int(ch['end'])}s] (current {cur_w} words, target ~{target_w} words) ==="
+        )
+        packed_lines.append((text or "").strip())
+        packed_lines.append("")
+    full_script_text = "\n".join(packed_lines).strip()
+
+    fix_system = (
+        "ඔබ ශ්‍රී ලංකාවේ අතිශය ප්‍රවීණ සිංහල YouTube Horror/Mystery ප්‍රධාන පිටපත් සංස්කාරකවරයෙකි.\n"
+        "පහත ලබා දී ඇත්තේ එකම වීඩියෝවක සම්පූර්ණ සිංහල පිටපතයි (FRAME 1 සිට අවසාන FRAME එක දක්වා).\n"
+        "මුළු කතාවම එකට කියවා, පහත නොගැලපීම් සහ දෝෂ සියල්ල නිවැරදි කර සම්පූර්ණ පිටපතම නැවත ලබා දෙන්න:\n"
+        "1. කතාවේ නොගැලපෙන තැන් (plot holes / contradictions), frame අතර මාරු වූ චරිත නම්, ස්ථාන නම් හෝ ඉලක්කම් "
+        "සහ එකම සිදුවීම නැවත නැවත කියවෙන තැන් සම්පූර්ණයෙන්ම නිවැරදි කරන්න.\n"
+        "2. සෑම frame එකකම අවසානය සහ ඊළඟ frame එකේ ආරම්භය එකම කතාවක් ලෙස සුමටව ගලාගෙන යන ලෙස සකස් කරන්න "
+        "(බාගෙට කැඩුණු වාක්‍ය සහ හදිසි පැනීම් හදන්න).\n"
+        "3. Frame 1 හි සාමාන්‍ය හැඳින්වීම් ('ආයුබෝවන්', 'අද අපි කතා කරන්නේ') ඇත්නම් ඉවත් කර කෙලින්ම කුතුහලය අවුස්සන Hook එකකින් පටන් ගන්න.\n"
+        "4. ඉංග්‍රීසි අකුරු (A-Z), ඉලක්කම් (0-9), ඉරි (-), හෝ වෙනත් විදේශීය අකුරු කිසිවක් තියන්න එපා — සියල්ල සිංහල උච්චාරණයෙන්ම ලියන්න.\n"
+        "5. ඉතා වැදගත්: සෑම `=== FRAME N ===` ශීර්ෂයම (1 සිට අවසානය දක්වා) ඒ අනුපිළිවෙළටම තබාගන්න. "
+        "එක් එක් frame එකේ දිග (word count) ගොඩක් අඩු හෝ වැඩි නොකර target ගණනට ආසන්නව තබාගන්න (video sync කැඩෙන්න දෙන්න එපා).\n"
+        "අමතර සටහන්, විස්තර හෝ ඉමෝජි කිසිවක් නොදා `=== FRAME 1 ===` සිට සංස්කරණය කළ සම්පූර්ණ පිටපත පමණක් දෙන්න."
+    )
+
+    fix_user = (
+        f"Video Title: {title}\n"
+        f"Total Frames: {len(story_chapters)}\n\n"
+        f"{full_script_text}\n\n"
+        "Return ONLY the fixed full Sinhala script with exact === FRAME 1 === ... === FRAME N === headers:"
+    )
+
+    orig_total_words = sum(len((s or "").split()) for s in story_chapters)
+    print(
+        f"Running Full-Story Fix Pass ({len(story_chapters)} frames, ~{orig_total_words} words) "
+        f"via {GEMINI_FULL_FIX_MODELS}..."
+    )
+    try:
+        fixed_raw = gemini_generate(
+            fix_system,
+            fix_user,
+            max_tokens=32768,
+            temperature=0.35,
+            models=GEMINI_FULL_FIX_MODELS,
+            timeout=180,
+        )
+        updated, changed = _parse_reviewed_script(fixed_raw, story_chapters)
+        new_total_words = sum(len((s or "").split()) for s in updated)
+
+        # Safety check: accept only if all (or almost all) frames parsed cleanly and total length wasn't truncated
+        if changed >= len(story_chapters) and new_total_words >= int(orig_total_words * 0.72):
+            print(
+                f"Full-Story Fix Pass complete! Updated all {changed}/{len(story_chapters)} frames "
+                f"({orig_total_words} -> {new_total_words} Sinhala words)."
+            )
+            return updated
+
+        print(
+            f"Full-Story Fix Pass partial/short output ({changed}/{len(story_chapters)} frames, "
+            f"{new_total_words} words vs {orig_total_words}); keeping original script safely."
+        )
+    except Exception as e:
+        print(f"Full-Story Fix Pass warning ({str(e)[:160]}), keeping original script safely.")
 
     return story_chapters
 
@@ -2561,9 +2652,10 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story", enable_review=True
     Zero-Silence Continuous-Voice & Speed-Balanced Full-Video Engine:
     1. Splits the full video into N <= MAX_TIME_FRAMES contiguous time frames.
     2. Generates continuous Sinhala narration for those exact N frames.
-    3. Sends the Sinhala script to Telegram for optional user review & editing!
-    4. Voices each approved/edited frame cleanly at 1.0x speed.
-    5. Speeds up or slows down each FULL video frame to match its exact voice window.
+    3. Sends the FULL script to Gemini 4 Neon / Hydrogen to fix cross-frame inconsistencies.
+    4. Sends the Sinhala script to Telegram for optional user review & editing!
+    5. Voices each approved/edited frame cleanly at 1.0x speed.
+    6. Speeds up or slows down each FULL video frame to match its exact voice window.
     """
     print(f"Editing video ({VIDEO_MODE} mode, <= {MAX_TIME_FRAMES} Frames Zero-Silence Speed Sync)...")
     dur = media_duration(video)
@@ -2583,6 +2675,10 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story", enable_review=True
     )
     print(f"Full video ({dur:.1f}s) split into {len(chapters)} time frames (max {MAX_TIME_FRAMES}). Writing continuous Sinhala story...")
     story_chapters = write_continuous_sinhala_story(chapters, title)
+
+    # Full-Story Coherence Fix Pass (sends ALL frames together to Gemini 4 Neon / Hydrogen)
+    if story_chapters:
+        story_chapters = fix_full_sinhala_story(chapters, story_chapters, title)
 
     if story_chapters:
         if INTRO_TEXT.strip():
