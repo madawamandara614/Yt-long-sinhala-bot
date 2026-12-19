@@ -179,6 +179,18 @@ CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID", "").strip()
 CF_API_TOKEN = os.getenv("CF_API_TOKEN", "").strip()
 CF_IMAGE_MODEL = os.getenv("CF_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell").strip()
 
+# Native Gemini Image Thumbnail Engine (Matches Dark Graphic-Novel + 3D Fiery Sinhala + Caution Tape style)
+# "auto" = tries Gemini Image API first, then falls back to Cloudflare FLUX + upgraded Pillow 3D compositor
+THUMB_ENGINE = os.getenv("THUMB_ENGINE", "auto").strip().lower()
+GEMINI_IMAGE_MODELS = [
+    m.strip()
+    for m in os.getenv(
+        "GEMINI_IMAGE_MODELS",
+        "gemini-3.1-flash-image,gemini-3-pro-image,gemini-nano-banana-3,gemini-3.1-flash-lite-image",
+    ).split(",")
+    if m.strip()
+]
+
 YT_COOKIES_B64 = os.getenv("YT_COOKIES_B64", "").strip()
 YT_COOKIES = os.getenv("YT_COOKIES", "").strip()
 
@@ -2764,74 +2776,173 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story", enable_review=True
 
 
 # ==================================================================
-# Advanced @thugnail Engine (Dark Graphic-Novel AI Art + 3D Metallic
-# Fiery Sinhala Typography + Glowing Sparks + Weathered Caution Tape)
+# Advanced @thugnail Engine (Reference-Matched Dark Graphic-Novel Art
+# + Massive Horizontal 3D Fiery Sinhala Title + Weathered Caution Tape)
 # ==================================================================
-def generate_cf_horror_bg(orig_title, out_path, story_context="", thumb_hook=""):
+def _build_graphic_novel_scene_prompt(orig_title, story_context="", thumb_hook=""):
     """
-    Generate a 100% VIDEO-SPECIFIC, high-CTR 16:9 dark graphic-novel / comic-horror illustration
-    matching @thugnail style:
-    - Semi-realistic dark graphic-novel art with crisp ink linework, rich painterly shading,
-      atmospheric fog/shadows, and dramatic directional flashlight beam lighting.
-    - Terrified human character on the RIGHT ~55% shining a bright flashlight beam toward
-      THIS story's exact monster, anomaly, or sinister object.
-    - Deep dark moody negative space on the LEFT ~45% for 3D fiery Sinhala display typography.
-    - YouTube-safe (cinematic & eerie, no graphic gore), STRICTLY ZERO text/SCP logos.
+    Use Gemini to craft a 100% story-specific dark graphic-novel horror scene description
+    matching the cool-teal shadow / warm-flashlight comic-book aesthetic.
     """
-    if not (CF_ACCOUNT_ID and CF_API_TOKEN):
-        return False
-
     clean_title = _strip_scp_words(re.sub(r"\s+", " ", (orig_title or "Dark Horror Mystery")).strip()) or "Dark Horror Mystery"
     story_snip = (story_context or "").strip()[:2200]
 
-    img_prompt = (
-        f"Semi-realistic dark graphic novel horror comic illustration depicting '{clean_title}', "
-        "crisp ink linework with rich moody painterly shading, on the RIGHT 55% of the frame a terrified human witness "
-        "shining a bright glowing flashlight beam directly at the terrifying horror creature or sinister anomaly in a dark eerie setting, "
-        "dramatic volumetric fog and cinematic directional lighting, YouTube-safe intense suspense with no graphic gore, "
-        "entire LEFT 45% kept as deep dark shadowy moody background space for bold text, "
-        "16:9 widescreen, strictly no text, no letters, no numbers, no SCP logos, no watermarks"
+    fallback_scene = (
+        f"On the RIGHT 55% of the frame, a terrified human witness holding a bright glowing flashlight "
+        f"illuminating a terrifying horror creature or sinister anomaly inspired by '{clean_title}' in a decaying dark corridor, "
+        f"dramatic volumetric flashlight beam, cool dark slate-teal shadows, swirling atmospheric mist"
     )
 
     art_director_sys = (
-        "You are an elite YouTube Horror Thumbnail Illustrator & Art Director crafting a dark graphic-novel horror scene.\n"
-        "Read the story summary below, identify the SINGLE most shocking visual premise, the primary monster/threat/anomaly, "
-        "and the terrified human witness (e.g., doctor, police officer, explorer, hiker, guard, scientist), and write ONE vivid "
-        "English FLUX prompt (55 to 80 words).\n\n"
-        "MANDATORY VISUAL STYLE (MATCH EXACTLY):\n"
-        "1. Semi-realistic dark graphic-novel / comic-book horror illustration style: crisp dark ink outlines, rich moody painterly shading, "
-        "high contrast, atmospheric fog/shadows, and a dramatic bright flashlight beam illuminating the threat.\n"
-        "2. Depict THIS story's ACTUAL shocking scene (e.g., terrified doctor shining a flashlight at a patient's transforming insectoid arm in a dark hospital room; "
-        "terrified police officer shining a flashlight at a horned forest monster near an abandoned diner; terrified explorer caught in glowing thorny vines). NEVER use a generic skull!\n"
-        "3. MANDATORY LAYOUT: Place the terrified human witness + shocking threat dynamically on the RIGHT 55% of the frame. "
-        "Keep the LEFT 45% dark, moody, atmospheric, and uncluttered so huge 3D Sinhala text pops cleanly.\n"
-        "4. YouTube-safe eerie horror (intense suspense, NO excessive graphic gore).\n"
-        "5. STRICTLY NO text, NO letters, NO numbers, NO 'SCP' text or logos, NO caution tape, NO watermarks.\n"
-        "6. End with: 'dark graphic novel horror illustration, crisp ink lines, cinematic flashlight lighting, 16:9 widescreen, strictly no text, no letters, no logos, no watermarks'.\n"
-        "7. Output ONLY the English prompt."
+        "You are an elite YouTube Horror Thumbnail Art Director designing a dark graphic-novel comic illustration.\n"
+        "Read the story summary below and describe ONLY the visual scene on the RIGHT 55% of the frame in 45-65 vivid English words:\n"
+        "1. Depict THIS story's exact shocking moment: a terrified human witness (e.g., police officer, doctor, explorer, guard) "
+        "on the far right holding a bright glowing flashlight pointed at the story's primary monster, cursed object, or eerie anomaly in the center-right.\n"
+        "2. Style: bold semi-realistic dark graphic-novel / comic-book horror illustration with crisp black ink outlines, "
+        "painterly shading, dramatic terrified facial expressions, cool dark slate-teal ambient shadows, decaying environment, and a bright warm volumetric flashlight beam.\n"
+        "3. Keep the LEFT 45% as deep dark shadowed wall/negative space so huge fiery Sinhala text pops cleanly.\n"
+        "4. YouTube-safe intense suspense (no excessive graphic gore). STRICTLY NO 'SCP' mentions, NO text, NO logos.\n"
+        "5. Output ONLY the English scene description."
     )
     art_user = f"Story Theme: {clean_title}\n"
     if thumb_hook:
         art_user += f"Thumbnail Hook Theme: {thumb_hook}\n"
     if story_snip:
         art_user += f"Story Summary:\n{story_snip}\n"
-    art_user += "\nWrite ONLY the 100% story-specific English dark graphic-novel FLUX prompt (ZERO text/SCP logos):"
+    art_user += "\nWrite ONLY the 45-65 word English graphic-novel scene description:"
 
     try:
         if GEMINI_API_KEYS:
-            ai_p = gemini_generate(art_director_sys, art_user, max_tokens=1024, temperature=0.78)
+            ai_p = gemini_generate(art_director_sys, art_user, max_tokens=1024, temperature=0.75)
         else:
             ai_p = ai_generate(art_director_sys, art_user, max_tokens=1024)
         ai_p = (ai_p or "").strip().strip("\"'`")
-        ai_p = re.sub(r"\bSCP[\s\-]*\d*\b", "mysterious horror anomaly", ai_p, flags=re.IGNORECASE)
+        ai_p = re.sub(r"\bSCP[\s\-]*\d*\b", "sinister horror anomaly", ai_p, flags=re.IGNORECASE)
         if ai_p and len(ai_p) > 30:
-            if "no text" not in ai_p.lower():
-                ai_p += ", dark graphic novel horror illustration, crisp ink lines, cinematic flashlight lighting, 16:9 widescreen, strictly no text, no letters, no logos, no watermarks"
-            img_prompt = ai_p
-            print(f"@thugnail Graphic-Novel Art Prompt: {img_prompt[:190]}...")
+            return ai_p
     except Exception as e:
-        print(f"Thumbnail visual prompt AI note ({str(e)[:120]}), using theme-based prompt.")
+        print(f"Scene art-director note ({str(e)[:120]}), using theme-based scene.")
+    return fallback_scene
 
+
+def generate_gemini_reference_thumbnail(orig_title, out_path, main_si, tape_si, story_context=""):
+    """
+    Generate the complete 16:9 viral Sinhala Horror Thumbnail in ONE pass via Gemini Image API
+    (gemini-3.1-flash-image / gemini-3-pro-image / gemini-nano-banana-3), matching the exact
+    reference style:
+    - Semi-realistic dark graphic-novel / comic-horror illustration on the right 55%
+    - Cool dark teal-slate corridor lighting + bright warm volumetric flashlight beam
+    - Deep pitch-dark moody background on the left 45%
+    - HUGE horizontal 2-line 3D extruded molten gold-to-crimson Sinhala title with fire wisps & sparks
+    - Weathered diagonal yellow-and-black hazard caution tape below (+7 deg tilt) with bold black Sinhala text
+    """
+    global _GEMINI_KEY_IDX
+    if not GEMINI_API_KEYS or not GEMINI_IMAGE_MODELS:
+        return False
+
+    scene_desc = _build_graphic_novel_scene_prompt(
+        orig_title, story_context=story_context, thumb_hook=f"{main_si} - {tape_si}"
+    )
+
+    full_prompt = (
+        "Create a 16:9 widescreen YouTube horror thumbnail in bold semi-realistic dark graphic-novel comic illustration style "
+        "with crisp black ink outlines, painterly shading, cool dark slate-teal ambient shadows, atmospheric fog, and dramatic lighting.\n\n"
+        f"RIGHT SIDE SCENE (right 55% of frame): {scene_desc}\n\n"
+        "LEFT SIDE TYPOGRAPHY (left 45% of frame, over deep pitch-dark shadowed background):\n"
+        f"1. MAIN HEADLINE (HORIZONTAL, 0-degree straight alignment, NOT tilted): Render the exact Sinhala text \"{main_si}\" "
+        "stacked cleanly in 2 massive, ultra-bold, blocky 3D extruded display lines occupying the upper-left and mid-left. "
+        "Style the letters with a molten bright gold-yellow top highlight transitioning into fiery orange and deep metallic crimson red, "
+        "thick dark bronze-red 3D block depth, bright glowing golden bevel rims, fiery orange outer glow, subtle rising flame wisps, and floating glowing orange ember sparks.\n"
+        f"2. CAUTION TAPE BANNER (directly below the main headline, angled upward-right at +7 degrees, extending from the far left edge): "
+        "A weathered, distressed yellow-and-black hazard caution tape with diagonal black stripes strictly along the top and bottom borders, "
+        "subtle grunge scuffs and a slightly torn edge, displaying the exact Sinhala text "
+        f"\"{tape_si}\" in ultra-bold solid pitch-black Sinhala lettering centered cleanly across the yellow band.\n\n"
+        "STRICT RULES: Spell both Sinhala texts with 100% accuracy (exact Sinhala glyphs and vowel signs). "
+        "NO English text, NO 'SCP' logos or codes, NO extra watermarks, NO badges. High-contrast YouTube thumbnail composition."
+    )
+
+    num_keys = len(GEMINI_API_KEYS)
+    for model in GEMINI_IMAGE_MODELS:
+        for attempt in range(num_keys):
+            key = GEMINI_API_KEYS[(_GEMINI_KEY_IDX + attempt) % num_keys]
+            endpoint = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:generateContent"
+            )
+            headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+            payload = {
+                "contents": [{"role": "user", "parts": [{"text": full_prompt}]}],
+                "generationConfig": {
+                    "responseModalities": ["IMAGE"],
+                    "imageConfig": {"aspectRatio": "16:9"},
+                },
+            }
+            try:
+                print(f"Generating full reference-style thumbnail via Gemini Image API ({model})...")
+                r = requests.post(endpoint, headers=headers, json=payload, timeout=110)
+                if r.status_code == 429:
+                    _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
+                    time.sleep(2.5)
+                    continue
+                if r.status_code != 200:
+                    print(f"Gemini Image ({model}) HTTP {r.status_code}: {r.text[:160]}")
+                    break
+
+                data = r.json()
+                img_b64 = None
+                for cand in data.get("candidates") or []:
+                    for part in (cand.get("content") or {}).get("parts") or []:
+                        inline = part.get("inlineData") or part.get("inline_data")
+                        if inline and inline.get("data"):
+                            img_b64 = inline["data"]
+                            break
+                    if img_b64:
+                        break
+                if not img_b64:
+                    continue
+
+                tmp_raw = out_path + "_gem.png"
+                with open(tmp_raw, "wb") as f:
+                    f.write(base64.b64decode(img_b64))
+                try:
+                    im = Image.open(tmp_raw).convert("RGB")
+                    tw, th = 1280, 720
+                    scale = max(tw / im.width, th / im.height)
+                    nw, nh = int(round(im.width * scale)), int(round(im.height * scale))
+                    im = im.resize((nw, nh), Image.LANCZOS)
+                    left = (nw - tw) // 2
+                    top = (nh - th) // 2
+                    im = im.crop((left, top, left + tw, top + th))
+                    im.save(out_path, "JPEG", quality=95)
+                    _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
+                    print(f"Gemini Image API ({model}) thumbnail generated ({tw}x{th})!")
+                    return True
+                finally:
+                    if os.path.exists(tmp_raw):
+                        os.remove(tmp_raw)
+            except Exception as e:
+                print(f"Gemini Image ({model}) warning: {str(e)[:140]}")
+    return False
+
+
+def generate_cf_horror_bg(orig_title, out_path, story_context="", thumb_hook=""):
+    """
+    Generate a 100% VIDEO-SPECIFIC, high-CTR 16:9 dark graphic-novel / comic-horror illustration
+    via Cloudflare Workers AI (FLUX) for the Pillow 3D compositor fallback.
+    """
+    if not (CF_ACCOUNT_ID and CF_API_TOKEN):
+        return False
+
+    scene_desc = _build_graphic_novel_scene_prompt(
+        orig_title, story_context=story_context, thumb_hook=thumb_hook
+    )
+    img_prompt = (
+        f"Bold semi-realistic dark graphic-novel comic-book horror illustration, crisp black ink outlines, "
+        f"painterly shading, cool dark slate-teal shadows and atmospheric mist. {scene_desc}. "
+        f"The entire LEFT 46% of the frame is deep pitch-dark shadowy wall negative space for bold title text. "
+        f"16:9 widescreen, high contrast, YouTube-safe eerie horror, strictly no text, no letters, no numbers, no SCP logos, no caution tape, no watermarks"
+    )
+    print(f"@thugnail Graphic-Novel Art Prompt: {img_prompt[:190]}...")
     print("Generating dark graphic-novel horror artwork via Cloudflare Workers AI (flux-1-schnell)...")
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{CF_IMAGE_MODEL}"
     headers = {
@@ -2894,7 +3005,7 @@ def _split_balanced_two_lines(draw, text, si_font, en_font):
         l2 = " ".join(words[i:])
         w1 = _measure_mixed_width(draw, l1, si_font, en_font)
         w2 = _measure_mixed_width(draw, l2, si_font, en_font)
-        score = max(w1, w2) + abs(w1 - w2) * 0.35
+        score = max(w1, w2) + abs(w1 - w2) * 0.30
         if score < best_score:
             best_score = score
             best_pair = [l1, l2]
@@ -2942,8 +3053,8 @@ def _make_metallic_fire_gradient(w, h, top_rgb, mid1_rgb, mid2_rgb, bot_rgb):
     """4-stop molten gold-to-crimson metallic vertical gradient for chunky 3D Sinhala text."""
     grad = Image.new("RGBA", (w, h), (0, 0, 0, 255))
     gd = ImageDraw.Draw(grad)
-    s1 = max(1, int(h * 0.34))
-    s2 = max(s1 + 1, int(h * 0.68))
+    s1 = max(1, int(h * 0.30))
+    s2 = max(s1 + 1, int(h * 0.65))
     for y in range(h):
         if y <= s1:
             t = y / float(s1)
@@ -2960,79 +3071,85 @@ def _make_metallic_fire_gradient(w, h, top_rgb, mid1_rgb, mid2_rgb, bot_rgb):
 
 def _render_fiery_text_line(text, si_font, en_font, palette="gold_fire"):
     """
-    Cinema-grade 3D Extruded Metallic Fiery Sinhala Typography (pure Pillow):
-    - 12-step diagonal 3D block extrusion in dark molten bronze/crimson
-    - Deep diffused contact shadow + blazing orange-red outer fire aura
-    - Thick dark metallic bevel outline + top golden specular rim highlight
-    - 4-stop golden-yellow -> molten-orange -> fiery-crimson gradient face
+    Reference-Matched Blocky 3D Extruded Metallic Fiery Sinhala Typography (pure Pillow):
+    - Faux-heavy chunky face stroke so Sinhala letters look thick & poster-grade
+    - 14-step deep 3D metallic bronze/crimson block extrusion
+    - Intense blazing orange-red fire aura + deep diffused contact shadow
+    - Bright molten-gold top specular bevel rim + 4-stop gold -> orange -> crimson face
     """
-    pad = 44
+    pad = 54
     tmp_d = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     tw = max(40, _measure_mixed_width(tmp_d, text, si_font, en_font))
     tb = tmp_d.textbbox((0, 0), text, font=si_font)
-    th = max(44, tb[3] - tb[1] + 28)
-    lw = tw + pad * 2 + 34
-    lh = th + pad * 2 + 34
+    th = max(54, tb[3] - tb[1] + 34)
+    lw = tw + pad * 2 + 44
+    lh = th + pad * 2 + 44
 
     if palette == "gold_fire":
-        top_rgb = (255, 250, 150)
-        mid1_rgb = (255, 200, 32)
-        mid2_rgb = (242, 102, 8)
-        bot_rgb = (188, 22, 4)
-        glow_col = (255, 92, 6, 225)
-        extrude_start = (128, 24, 4)
-        extrude_end = (42, 6, 2)
-        outline_col = (48, 8, 2, 255)
-        rim_col = (255, 246, 175, 240)
+        top_rgb = (255, 248, 138)
+        mid1_rgb = (255, 192, 24)
+        mid2_rgb = (238, 92, 6)
+        bot_rgb = (176, 18, 4)
+        glow_col = (255, 86, 8, 235)
+        extrude_start = (140, 28, 4)
+        extrude_end = (44, 6, 2)
+        outline_col = (52, 8, 2, 255)
+        rim_col = (255, 246, 170, 245)
     else:
-        top_rgb = (255, 236, 118)
-        mid1_rgb = (255, 162, 18)
-        mid2_rgb = (232, 54, 6)
-        bot_rgb = (158, 10, 4)
-        glow_col = (255, 45, 6, 235)
-        extrude_start = (112, 14, 4)
-        extrude_end = (34, 4, 2)
-        outline_col = (44, 4, 2, 255)
-        rim_col = (255, 235, 165, 235)
+        top_rgb = (255, 236, 110)
+        mid1_rgb = (255, 162, 16)
+        mid2_rgb = (228, 56, 6)
+        bot_rgb = (152, 10, 4)
+        glow_col = (255, 52, 6, 240)
+        extrude_start = (122, 16, 4)
+        extrude_end = (36, 4, 2)
+        outline_col = (46, 4, 2, 255)
+        rim_col = (255, 238, 160, 240)
 
-    # 1. Wide soft drop shadow behind the 3D block
+    # 1. Wide soft black drop shadow behind the 3D block
     shadow_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
     sd = ImageDraw.Draw(shadow_layer)
-    _draw_mixed_line(sd, pad + 13, pad + 15, text, si_font, en_font, fill=(0, 0, 0, 230), stroke_w=10, stroke_fill=(0, 0, 0, 235))
-    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=7))
+    _draw_mixed_line(sd, pad + 12, pad + 16, text, si_font, en_font, fill=(0, 0, 0, 240), stroke_w=13, stroke_fill=(0, 0, 0, 240))
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=9))
 
-    # 2. Blazing outer fiery aura
-    glow_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow_layer)
-    _draw_mixed_line(gd, pad + 2, pad + 2, text, si_font, en_font, fill=glow_col, stroke_w=13, stroke_fill=glow_col)
-    glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=12))
+    # 2. Intense blazing orange-red outer fire aura (2-stage soft + tight glow)
+    glow_wide = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow_wide)
+    _draw_mixed_line(gd, pad + 1, pad + 2, text, si_font, en_font, fill=glow_col, stroke_w=16, stroke_fill=glow_col)
+    glow_wide = glow_wide.filter(ImageFilter.GaussianBlur(radius=16))
 
-    # 3. True 3D Extruded Block Depth (11 stepped layers)
+    glow_tight = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    gtd = ImageDraw.Draw(glow_tight)
+    _draw_mixed_line(gtd, pad, pad, text, si_font, en_font, fill=(255, 165, 28, 220), stroke_w=9, stroke_fill=(255, 140, 18, 220))
+    glow_tight = glow_tight.filter(ImageFilter.GaussianBlur(radius=5))
+
+    # 3. Deep 3D Extruded Block Depth (14 stepped layers straight down-right)
     extrude_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
     ed = ImageDraw.Draw(extrude_layer)
-    depth_steps = 11
+    depth_steps = 14
     for step in range(depth_steps, 0, -1):
         ratio = step / float(depth_steps)
         col = tuple(int(extrude_start[k] + (extrude_end[k] - extrude_start[k]) * ratio) for k in range(3)) + (255,)
-        dx = int(round(step * 0.72))
-        dy = int(round(step * 1.05))
-        _draw_mixed_line(ed, pad + dx, pad + dy, text, si_font, en_font, fill=col, stroke_w=5, stroke_fill=col)
+        dx = int(round(step * 0.45))
+        dy = int(round(step * 1.10))
+        _draw_mixed_line(ed, pad + dx, pad + dy, text, si_font, en_font, fill=col, stroke_w=8, stroke_fill=col)
 
-    # 4. Crisp dark outline + bright golden top bevel rim
+    # 4. Crisp dark metallic bevel outline + bright molten-gold top edge rim
     stroke_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
     std = ImageDraw.Draw(stroke_layer)
-    _draw_mixed_line(std, pad, pad, text, si_font, en_font, fill=outline_col, stroke_w=6, stroke_fill=outline_col)
-    _draw_mixed_line(std, pad, pad - 2, text, si_font, en_font, fill=rim_col, stroke_w=2, stroke_fill=rim_col)
+    _draw_mixed_line(std, pad, pad, text, si_font, en_font, fill=outline_col, stroke_w=8, stroke_fill=outline_col)
+    _draw_mixed_line(std, pad, pad - 2, text, si_font, en_font, fill=rim_col, stroke_w=4, stroke_fill=rim_col)
 
-    # 5. Metallic 4-stop fiery gradient face masked by exact Sinhala glyphs
+    # 5. Chunky 4-stop metallic fiery gradient face (stroke_w=3 thickens glyphs for blocky look)
     mask = Image.new("L", (lw, lh), 0)
     md = ImageDraw.Draw(mask)
-    _draw_mixed_line(md, pad, pad, text, si_font, en_font, fill=255, stroke_w=0)
+    _draw_mixed_line(md, pad, pad, text, si_font, en_font, fill=255, stroke_w=3, stroke_fill=255)
     grad = _make_metallic_fire_gradient(lw, lh, top_rgb, mid1_rgb, mid2_rgb, bot_rgb)
     fill_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
     fill_layer.paste(grad, (0, 0), mask)
 
-    out = Image.alpha_composite(shadow_layer, glow_layer)
+    out = Image.alpha_composite(shadow_layer, glow_wide)
+    out = Image.alpha_composite(out, glow_tight)
     out = Image.alpha_composite(out, extrude_layer)
     out = Image.alpha_composite(out, stroke_layer)
     out = Image.alpha_composite(out, fill_layer)
@@ -3040,92 +3157,101 @@ def _render_fiery_text_line(text, si_font, en_font, palette="gold_fire"):
 
 
 def _add_fiery_sparks(canvas, x0, y0, x1, y1, seed_str="horror"):
-    """Scatter glowing golden-orange floating ember sparks around the 3D headline."""
+    """Scatter rising subtle flame wisps and glowing golden-orange ember sparks around the 3D headline."""
     import random
     rng = random.Random(hash(seed_str) & 0xFFFFFFFF)
+    wisp_layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     sparks_glow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     sparks_core = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    wd = ImageDraw.Draw(wisp_layer)
     gd = ImageDraw.Draw(sparks_glow)
     cd = ImageDraw.Draw(sparks_core)
-    for _ in range(38):
-        sx = rng.randint(max(10, x0), min(canvas.width - 10, x1))
-        sy = rng.randint(max(10, y0), min(canvas.height - 10, y1))
-        length = rng.uniform(4.0, 15.0)
-        angle = rng.uniform(-1.1, -0.25)
-        ex = sx + math.cos(angle) * length
-        ey = sy + math.sin(angle) * length
-        w_core = rng.choice([2, 2, 3])
-        gd.line([(sx, sy), (ex, ey)], fill=(255, 95, 10, 210), width=w_core + 4)
-        cd.line([(sx, sy), (ex, ey)], fill=(255, 238, 150, 245), width=w_core)
+
+    # Soft rising fiery smoke/flame wisps around top & sides of headline
+    for _ in range(14):
+        wx = rng.randint(max(15, x0), min(canvas.width - 15, x1))
+        wy = rng.randint(max(15, y0 - 25), min(canvas.height - 15, y1))
+        rx = rng.randint(16, 42)
+        ry = rng.randint(24, 60)
+        wd.ellipse([wx - rx, wy - ry, wx + rx, wy + ry], fill=(255, 88, 12, rng.randint(24, 52)))
+    wisp_layer = wisp_layer.filter(ImageFilter.GaussianBlur(radius=22))
+
+    # Crisp floating glowing ember streaks & dots
+    for _ in range(52):
+        sx = rng.randint(max(10, x0 - 15), min(canvas.width - 10, x1 + 25))
+        sy = rng.randint(max(10, y0 - 25), min(canvas.height - 10, y1 + 15))
+        if rng.random() < 0.45:
+            r = rng.choice([2, 3])
+            gd.ellipse([sx - r - 3, sy - r - 3, sx + r + 3, sy + r + 3], fill=(255, 95, 10, 210))
+            cd.ellipse([sx - r, sy - r, sx + r, sy + r], fill=(255, 240, 155, 250))
+        else:
+            length = rng.uniform(5.0, 16.0)
+            angle = rng.uniform(-1.35, -0.35)
+            ex = sx + math.cos(angle) * length
+            ey = sy + math.sin(angle) * length
+            w_core = rng.choice([2, 2, 3])
+            gd.line([(sx, sy), (ex, ey)], fill=(255, 95, 10, 215), width=w_core + 4)
+            cd.line([(sx, sy), (ex, ey)], fill=(255, 242, 160, 250), width=w_core)
+
     sparks_glow = sparks_glow.filter(ImageFilter.GaussianBlur(radius=4))
-    out = Image.alpha_composite(canvas, sparks_glow)
+    out = Image.alpha_composite(canvas, wisp_layer)
+    out = Image.alpha_composite(out, sparks_glow)
     out = Image.alpha_composite(out, sparks_core)
     return out
 
 
-def _render_caution_tape_banner(tape_text, si_path, en_path, tape_w=760, tape_h=96):
+def _render_caution_tape_banner(tape_text, si_path, en_path, tape_w=740, tape_h=102):
     """
-    Weathered, torn-edge yellow-and-black diagonal hazard caution tape banner with
-    subtle grunge scuffs and bold pitch-black Sinhala sub-hook centered inside (pure Pillow).
+    Reference-Matched Weathered Yellow-and-Black Hazard Caution Tape Banner:
+    - Clean diagonal black hazard stripes strictly along the TOP & BOTTOM 15px borders
+    - Wide spotless distressed yellow center band for huge ultra-bold pitch-black Sinhala text
+    - Subtle weathered grunge scuffs & jagged torn right edge
     """
     import random
     rng = random.Random(hash(tape_text) & 0xFFFFFFFF)
     strip = Image.new("RGBA", (tape_w, tape_h), (0, 0, 0, 0))
     td = ImageDraw.Draw(strip)
 
-    # Rich hazard yellow base with subtle vertical shading
+    # Rich hazard yellow base with subtle worn shading
     for y in range(tape_h):
         ratio = y / float(max(1, tape_h - 1))
-        r = int(246 - 26 * ratio)
-        g = int(202 - 34 * ratio)
-        b = int(22 - 10 * ratio)
-        td.line([(0, y), (tape_w, y)], fill=(r, g, b, 252))
+        r = int(246 - 24 * ratio)
+        g = int(206 - 30 * ratio)
+        b = int(20 - 8 * ratio)
+        td.line([(0, y), (tape_w, y)], fill=(r, g, b, 255))
 
-    # Diagonal black hazard stripes along top & bottom 14px borders
-    border_h = 14
-    stripe_w = 24
+    # Diagonal black hazard stripes ONLY along top & bottom borders (matching reference thumbnails!)
+    border_h = 16
+    stripe_w = 22
     for x in range(-tape_h, tape_w + tape_h, stripe_w * 2):
         td.polygon(
             [(x, 0), (x + stripe_w, 0), (x + stripe_w - border_h, border_h), (x - border_h, border_h)],
-            fill=(14, 14, 16, 255),
+            fill=(12, 12, 14, 255),
         )
         td.polygon(
             [(x, tape_h - border_h), (x + stripe_w, tape_h - border_h), (x + stripe_w - border_h, tape_h), (x - border_h, tape_h)],
-            fill=(14, 14, 16, 255),
+            fill=(12, 12, 14, 255),
         )
 
-    # Bold diagonal hazard framing stripes at left & right edges
-    for x in range(-20, 56, stripe_w * 2):
-        td.polygon(
-            [(x, 0), (x + stripe_w, 0), (x + stripe_w - tape_h, tape_h), (x - tape_h, tape_h)],
-            fill=(14, 14, 16, 238),
-        )
-    for x in range(tape_w - 28, tape_w + 100, stripe_w * 2):
-        td.polygon(
-            [(x, 0), (x + stripe_w, 0), (x + stripe_w - tape_h, tape_h), (x - tape_h, tape_h)],
-            fill=(14, 14, 16, 238),
-        )
+    # Subtle distressed grunge scuffs & hairline crease marks along edges
+    for _ in range(42):
+        gx = rng.randint(10, tape_w - 18)
+        gy = rng.choice([rng.randint(14, 24), rng.randint(tape_h - 24, tape_h - 14)])
+        gr = rng.randint(2, 7)
+        td.ellipse([gx - gr, gy - 2, gx + gr, gy + 2], fill=(42, 32, 10, rng.randint(20, 48)))
+    for _ in range(8):
+        cx = rng.randint(20, tape_w - 40)
+        td.line([(cx, 0), (cx + rng.randint(-12, 12), tape_h)], fill=(30, 24, 8, 28), width=1)
 
-    # Ultra-subtle weathered scuffs strictly along top/bottom margins (keeps center Sinhala text 100% spotless)
-    for _ in range(28):
-        gx = rng.randint(14, tape_w - 14)
-        gy = rng.choice([rng.randint(13, 21), rng.randint(tape_h - 21, tape_h - 13)])
-        gr = rng.randint(2, 6)
-        td.ellipse([gx - gr, gy - 2, gx + gr, gy + 2], fill=(45, 34, 14, rng.randint(18, 38)))
-
-    # Subtle inner border rules
-    td.line([(0, border_h), (tape_w, border_h)], fill=(20, 20, 22, 185), width=2)
-    td.line([(0, tape_h - border_h), (tape_w, tape_h - border_h)], fill=(20, 20, 22, 185), width=2)
-
-    # Auto-fit bold black Sinhala text cleanly inside the pure-yellow center zone
-    left_safe = 74
-    right_safe = tape_w - 138
-    max_tw = max(260, right_safe - left_safe)
+    # Auto-fit HUGE bold black Sinhala text cleanly across the center yellow band
+    left_safe = 56
+    right_safe = tape_w - 64
+    max_tw = max(280, right_safe - left_safe)
     best_si = best_en = ImageFont.load_default()
-    for sz in range(44, 24, -2):
+    for sz in range(52, 26, -2):
         try:
             sf = ImageFont.truetype(si_path, sz)
-            ef = ImageFont.truetype(en_path, max(20, sz - 2))
+            ef = ImageFont.truetype(en_path, max(22, sz - 2))
         except Exception:
             break
         if _measure_mixed_width(td, tape_text, sf, ef) <= max_tw:
@@ -3137,27 +3263,29 @@ def _render_caution_tape_banner(tape_text, si_path, en_path, tape_w=760, tape_h=
     th = tb[3] - tb[1]
     tx = left_safe + (max_tw - tw) // 2
     ty = (tape_h - th) // 2 - tb[1] - 2
-    _draw_mixed_line(td, tx, ty, tape_text, best_si, best_en, fill=(10, 10, 12, 255), stroke_w=1, stroke_fill=(10, 10, 12, 255))
+    _draw_mixed_line(
+        td, tx, ty, tape_text, best_si, best_en,
+        fill=(8, 8, 10, 255), stroke_w=2, stroke_fill=(8, 8, 10, 255),
+    )
 
     # Torn jagged right edge mask for authentic weathered hazard tape look
     tear_mask = Image.new("L", (tape_w, tape_h), 255)
     tmd = ImageDraw.Draw(tear_mask)
     tear_pts = [(tape_w, 0)]
-    for y in range(0, tape_h + 1, 8):
-        tear_pts.append((tape_w - rng.randint(2, 18), min(tape_h, y)))
+    for y in range(0, tape_h + 1, 7):
+        tear_pts.append((tape_w - rng.randint(2, 16), min(tape_h, y)))
     tear_pts.append((tape_w, tape_h))
     tmd.polygon(tear_pts, fill=0)
-    # Apply tear mask to strip alpha channel
     orig_alpha = strip.getchannel("A")
     combined_alpha = Image.composite(orig_alpha, Image.new("L", (tape_w, tape_h), 0), tear_mask)
     strip.putalpha(combined_alpha)
 
-    # Add soft drop shadow around the tape before rotating
+    # Soft drop shadow around the tape before rotating
     pad = 24
     canvas = Image.new("RGBA", (tape_w + pad * 2, tape_h + pad * 2), (0, 0, 0, 0))
     sh = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    ImageDraw.Draw(sh).rectangle([pad + 5, pad + 8, pad + tape_w - 6, pad + tape_h + 8], fill=(0, 0, 0, 205))
-    sh = sh.filter(ImageFilter.GaussianBlur(radius=7))
+    ImageDraw.Draw(sh).rectangle([pad + 4, pad + 10, pad + tape_w - 6, pad + tape_h + 10], fill=(0, 0, 0, 215))
+    sh = sh.filter(ImageFilter.GaussianBlur(radius=8))
     canvas = Image.alpha_composite(canvas, sh)
     canvas.paste(strip, (pad, pad), strip)
     return canvas
@@ -3165,11 +3293,11 @@ def _render_caution_tape_banner(tape_text, si_path, en_path, tape_w=760, tape_h=
 
 def make_thumb(video, thumb_path, title="භයානක අභිරහස් කතාව", orig_title=None, thumb_hook=None, story_context=""):
     """
-    Generate an Advanced @thugnail 1280x720 Horror Thumbnail:
-    - 100% story-specific dark graphic-novel horror illustration (right 55% action, left 45% dark space)
-    - ZERO 'SCP' text, codes, or badges anywhere!
-    - Chunky 3D extruded metallic golden-to-crimson Sinhala headline tilted upward + glowing ember sparks
-    - Weathered, torn-edge diagonal yellow/black hazard caution tape underneath with bold black Sinhala sub-hook
+    Generate a Reference-Matched 1280x720 Dark Graphic-Novel Sinhala Horror Thumbnail:
+    1. Primary (THUMB_ENGINE="auto" or "gemini"): Native Gemini Image API generates the complete
+       graphic-novel scene + 3D fiery Sinhala headline + weathered diagonal caution tape in one shot.
+    2. Fallback (or THUMB_ENGINE="pillow"): Cloudflare FLUX graphic-novel art + upgraded Pillow
+       compositor (horizontal 0-deg massive 3D fiery Sinhala title + flame wisps/sparks + +7-deg caution tape).
     """
     w, h = 1280, 720
     raw_bg = thumb_path + "_raw_bg.jpg"
@@ -3187,6 +3315,18 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
     if not tape_si:
         tape_si = "ඇසින් දුටු බිහිසුණු සත්‍යය!"
 
+    # 1. Try Native Gemini Image Generation first for exact reference-thumbnail quality!
+    if THUMB_ENGINE in ("auto", "gemini") and GEMINI_API_KEYS:
+        if generate_gemini_reference_thumbnail(
+            orig_title or title,
+            thumb_path,
+            main_si=main_si,
+            tape_si=tape_si,
+            story_context=story_context,
+        ):
+            return
+
+    # 2. Fallback: Cloudflare FLUX dark graphic-novel art (or video frame) + upgraded Pillow 3D compositor
     got_cf_bg = generate_cf_horror_bg(
         orig_title or title,
         raw_bg,
@@ -3216,18 +3356,18 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         left = (nw - w) // 2
         top = (nh - h) // 2
         art_im = art_im.crop((left, top, left + w, top + h))
-        art_im = ImageEnhance.Contrast(art_im).enhance(1.16)
+        art_im = ImageEnhance.Contrast(art_im).enhance(1.18)
         art_im = ImageEnhance.Color(art_im).enhance(1.15)
-        art_im = ImageEnhance.Sharpness(art_im).enhance(1.25)
+        art_im = ImageEnhance.Sharpness(art_im).enhance(1.28)
         canvas = art_im.convert("RGBA")
 
-        # 2. Smooth left-side dark atmospheric scrim so 3D fiery headline & hazard tape pop cleanly
+        # 2. Deep dark left-side atmospheric scrim so 3D fiery headline & hazard tape pop cleanly
         scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         sd = ImageDraw.Draw(scrim)
-        grad_end = int(w * 0.56)
+        grad_end = int(w * 0.54)
         for x in range(grad_end):
             ratio = 1.0 - (x / float(grad_end))
-            alpha = int(198 * (ratio ** 1.35))
+            alpha = int(232 * (ratio ** 1.25))
             sd.line([(x, 0), (x, h)], fill=(4, 6, 10, alpha))
         canvas = Image.alpha_composite(canvas, scrim)
 
@@ -3244,16 +3384,16 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         si_path = next((p for p in sinhala_fonts if os.path.exists(p)), FONT_PATH)
         en_path = next((p for p in en_candidates if os.path.exists(p)), FONT_PATH)
 
-        # 3. Fit main_si into 2 HUGE chunky balanced lines (114px down to 58px)
+        # 3. Fit main_si into 2 HUGE chunky HORIZONTAL (0 deg) lines filling the left 46%
         tmp_d = ImageDraw.Draw(canvas)
-        max_head_w = 660
+        max_head_w = 580
         best_lines = [main_si]
         best_si_f = best_en_f = ImageFont.load_default()
-        best_sz = 82
-        for sz in range(114, 56, -4):
+        best_sz = 96
+        for sz in range(148, 62, -4):
             try:
                 sf = ImageFont.truetype(si_path, sz)
-                ef = ImageFont.truetype(en_path, max(38, sz - 4))
+                ef = ImageFont.truetype(en_path, max(42, sz - 4))
             except Exception:
                 break
             pair = _split_balanced_two_lines(tmp_d, main_si, sf, ef)
@@ -3261,15 +3401,15 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
                 best_lines, best_si_f, best_en_f, best_sz = pair, sf, ef, sz
                 break
 
-        # Render 3D extruded metallic fiery lines onto headline plate, then tilt upward (+5.5 deg)
+        # Render chunky 3D extruded metallic fiery lines (straight horizontal 0 deg, matching reference!)
         line_imgs = []
         for idx_ln, ln in enumerate(best_lines):
             pal = "gold_fire" if (idx_ln == 0 and len(best_lines) > 1) else "molten_crimson"
             line_imgs.append(_render_fiery_text_line(ln, best_si_f, best_en_f, palette=pal))
 
         plate_w = max(im.width for im in line_imgs) + 20
-        step_y = int(best_sz * 1.16)
-        plate_h = step_y * (len(line_imgs) - 1) + line_imgs[-1].height + 20
+        step_y = int(best_sz * 1.12)
+        plate_h = step_y * (len(line_imgs) - 1) + line_imgs[-1].height + 16
         plate = Image.new("RGBA", (plate_w, plate_h), (0, 0, 0, 0))
         cur_y = 0
         for im_ln in line_imgs:
@@ -3277,26 +3417,26 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
             plate.alpha_composite(im_ln, (lx, cur_y))
             cur_y += step_y
 
-        tilted_head = plate.rotate(5.5, resample=Image.BICUBIC, expand=True)
-        head_x = max(10, 40 - (tilted_head.width - plate_w) // 4)
-        head_y = max(28, 112 - (tilted_head.height - plate_h) // 4)
-        canvas.alpha_composite(tilted_head, (head_x, head_y))
+        # Place horizontally centered in the left 48% negative space
+        head_x = max(12, (int(w * 0.48) - plate_w) // 2)
+        head_y = max(36, 108 - (plate_h - 320) // 4)
+        canvas.alpha_composite(plate, (head_x, head_y))
 
-        # Add subtle glowing floating fire ember sparks around the 3D headline!
+        # Add rising fiery smoke wisps & glowing floating ember sparks around the 3D headline
         canvas = _add_fiery_sparks(
             canvas,
-            head_x + 15,
-            head_y + 15,
-            head_x + tilted_head.width - 15,
-            head_y + tilted_head.height - 10,
+            head_x + 20,
+            head_y + 20,
+            head_x + plate_w - 20,
+            head_y + plate_h - 15,
             seed_str=main_si,
         )
 
-        # 4. Weathered, torn-edge Diagonal Yellow/Black Hazard Caution Tape Ribbon underneath!
-        tape_banner = _render_caution_tape_banner(tape_si, si_path, en_path, tape_w=750, tape_h=94)
-        tilted_tape = tape_banner.rotate(7.0, resample=Image.BICUBIC, expand=True)
-        tape_x = -40
-        tape_y = min(h - tilted_tape.height + 16, head_y + tilted_head.height - 56)
+        # 4. Weathered Diagonal Yellow/Black Hazard Caution Tape Ribbon (+7 deg upward-right) underneath
+        tape_banner = _render_caution_tape_banner(tape_si, si_path, en_path, tape_w=700, tape_h=98)
+        tilted_tape = tape_banner.rotate(7.2, resample=Image.BICUBIC, expand=True)
+        tape_x = -32
+        tape_y = min(h - tilted_tape.height + 14, max(440, head_y + plate_h - 48))
         canvas.alpha_composite(tilted_tape, (tape_x, tape_y))
 
         canvas.convert("RGB").save(thumb_path, "JPEG", quality=95)
