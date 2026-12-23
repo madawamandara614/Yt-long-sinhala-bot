@@ -157,8 +157,14 @@ TELEGRAM_SCRIPT_REVIEW = os.getenv("TELEGRAM_SCRIPT_REVIEW", "true").lower() == 
 TELEGRAM_REVIEW_TIMEOUT_SEC = int(os.getenv("TELEGRAM_REVIEW_TIMEOUT_SEC", "1200"))  # 1200s = 20 min auto-proceed if no reply
 TELEGRAM_REVIEW_POLL_SEC = max(2, int(os.getenv("TELEGRAM_REVIEW_POLL_SEC", "5")))
 TELEGRAM_REVIEW_ON_TIMEOUT = os.getenv("TELEGRAM_REVIEW_ON_TIMEOUT", "proceed").strip().lower()  # "proceed" or "abort"
-TELEGRAM_UPLOAD_APPROVAL = os.getenv("TELEGRAM_UPLOAD_APPROVAL", "true").lower() == "true"
-TELEGRAM_UPLOAD_TIMEOUT_SEC = int(os.getenv("TELEGRAM_UPLOAD_TIMEOUT_SEC", "1200"))  # Wait up to 20 min for /ok before skipping YouTube upload
+TELEGRAM_UPLOAD_APPROVAL = os.getenv("TELEGRAM_UPLOAD_APPROVAL", "false").lower() == "true"
+TELEGRAM_UPLOAD_TIMEOUT_SEC = int(os.getenv("TELEGRAM_UPLOAD_TIMEOUT_SEC", "1200"))
+TELEGRAM_UPLOAD_ON_TIMEOUT = os.getenv("TELEGRAM_UPLOAD_ON_TIMEOUT", "proceed").strip().lower()  # "proceed" or "skip"
+
+# Exact Multi-Day Auto-Posting Interval (Default: 1 video every 3 days)
+POST_INTERVAL_DAYS = max(0, int(os.getenv("POST_INTERVAL_DAYS", "3")))
+FORCE_RUN = os.getenv("FORCE_RUN", "false").lower() == "true"
+LAST_POST_FILE = os.getenv("LAST_POST_FILE", "last_post.txt").strip() or "last_post.txt"
 
 # YouTube Data API v3 Settings (Direct Long Video Upload)
 YT_CLIENT_ID = os.getenv("YT_CLIENT_ID", "").strip()
@@ -171,7 +177,7 @@ YOUTUBE_PRIVACY = os.getenv("YOUTUBE_PRIVACY", "public").strip()
 # Store your key safely in GitHub Secrets as PUBLISHQ_API_KEY (NEVER hardcode pq_live_... here!)
 PUBLISHQ_API_KEY = os.getenv("PUBLISHQ_API_KEY", "").strip()
 PUBLISHQ_ACCOUNT_ID = os.getenv("PUBLISHQ_ACCOUNT_ID", "").strip()  # Optional: auto-detects connected YouTube channel if empty
-PUBLISHQ_SCHEDULE_TIME = os.getenv("PUBLISHQ_SCHEDULE_TIME", "18:00").strip()  # 18:00 = 6:00 PM Sri Lanka time
+PUBLISHQ_SCHEDULE_TIME = os.getenv("PUBLISHQ_SCHEDULE_TIME", "18:30").strip()  # 18:30 = 6:30 PM Sri Lanka time
 PUBLISHQ_TZ_OFFSET = float(os.getenv("PUBLISHQ_TZ_OFFSET", "5.5"))             # Sri Lanka UTC+05:30
 
 # Cloudflare Workers AI Thumbnail Settings (100% Free Daily Neurons)
@@ -1846,6 +1852,12 @@ def confirm_youtube_upload_via_telegram(vid, yt_title, scheduled_str=""):
             print(f"Telegram upload approval poll warning: {str(e)[:120]}")
         time.sleep(TELEGRAM_REVIEW_POLL_SEC)
 
+    if TELEGRAM_UPLOAD_ON_TIMEOUT == "proceed":
+        _tg_send_text(
+            f"⏱️ විනාඩි {wait_mins}ක් ඇතුළත reply නොලැබුණු නිසා ස්වයංක්‍රීයවම YouTube Upload / Schedule කරනවා..."
+        )
+        print("Telegram YouTube upload approval timed out; proceeding automatically (TELEGRAM_UPLOAD_ON_TIMEOUT=proceed).")
+        return True
     _tg_send_text(
         f"⏱️ විනාඩි {wait_mins}ක් ඇතුළත අනුමැතිය නොලැබුණු නිසා YouTube upload එක නතර කළා. "
         "(වීඩියෝව සහ Thumbnail එක Telegram එකේ තියෙනවා.)"
@@ -3588,7 +3600,7 @@ def _compute_next_publishq_schedule_utc():
     try:
         hh, mm = [int(x) for x in PUBLISHQ_SCHEDULE_TIME.split(":", 1)]
     except Exception:
-        hh, mm = 18, 0
+        hh, mm = 18, 30
     target_local = now_local.replace(hour=hh, minute=mm, second=0, microsecond=0)
     if target_local <= now_local + timedelta(minutes=15):
         target_local += timedelta(days=1)
@@ -3835,12 +3847,55 @@ def run_self_test(output_video_path="test_output.mp4"):
         print(f"Self-test passed! Output: {output_video_path} ({dur:.2f}s, {size_kb:.1f} KB)")
 
 
+def _should_skip_for_interval():
+    """
+    Enforce an exact N-day posting interval (e.g., every 3 days) using LAST_POST_FILE.
+    Uses a 2-hour jitter buffer (70h for 3 days) so GitHub Actions cron delays never push a post to day 4.
+    Manual runs with FORCE_RUN=true or CUSTOM_VIDEO_URL always run immediately.
+    """
+    if FORCE_RUN or CUSTOM_VIDEO_URL or POST_INTERVAL_DAYS <= 0:
+        return False
+    if not os.path.exists(LAST_POST_FILE):
+        return False
+    try:
+        raw = open(LAST_POST_FILE, encoding="utf-8").read().strip()
+        if not raw:
+            return False
+        last_dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=timezone.utc)
+        now_utc = datetime.now(timezone.utc)
+        elapsed_hours = (now_utc - last_dt).total_seconds() / 3600.0
+        required_hours = max(1.0, POST_INTERVAL_DAYS * 24.0 - 2.0)
+        if elapsed_hours < required_hours:
+            next_dt = last_dt + timedelta(days=POST_INTERVAL_DAYS)
+            tz_local = timezone(timedelta(hours=PUBLISHQ_TZ_OFFSET))
+            next_str = next_dt.astimezone(tz_local).strftime("%Y-%m-%d %I:%M %p SLT")
+            print(
+                f"3-Day Schedule Guard: Last video was processed {elapsed_hours:.1f}h ago "
+                f"(need {POST_INTERVAL_DAYS} days). Next automatic run around {next_str}. Skipping today."
+            )
+            return True
+    except Exception as e:
+        print(f"Schedule state read note ({e}), proceeding with run.")
+    return False
+
+
+def _record_last_post_timestamp():
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with open(LAST_POST_FILE, "w", encoding="utf-8") as f:
+        f.write(now_iso + "\n")
+    print(f"Updated {LAST_POST_FILE} -> {now_iso}")
+
+
 def main():
     if "--test" in sys.argv:
         run_self_test()
         return
     skip_upload = "--no-upload" in sys.argv
     enable_review = "--no-review" not in sys.argv
+    if not skip_upload and _should_skip_for_interval():
+        return
     prepare_cookies_file()
     if not os.path.exists("done.txt"):
         open("done.txt", "w", encoding="utf-8").close()
@@ -3862,6 +3917,8 @@ def main():
             process(vid, skip_upload=skip_upload, enable_review=enable_review)
             with open("done.txt", "a", encoding="utf-8") as f:
                 f.write(vid + "\n")
+            if not skip_upload:
+                _record_last_post_timestamp()
             print(f"{vid} සාර්ථකව අවසන් කරන ලදී!")
             success_count += 1
         except Exception as e:
