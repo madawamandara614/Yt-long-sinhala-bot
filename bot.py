@@ -2842,17 +2842,116 @@ def _build_realistic_horror_scene_prompt(orig_title, story_context="", thumb_hoo
     return fallback_scene
 
 
-def generate_gemini_reference_thumbnail(orig_title, out_path, top_si, accent_si, story_context=""):
+def _extract_scp_badge_text(orig_title, yt_title=""):
+    for t in (orig_title or "", yt_title or ""):
+        m = re.search(r"SCP[\s\-]*(\d{2,5})", t, flags=re.IGNORECASE)
+        if m:
+            return f"SCP-{m.group(1)}"
+    return ""
+
+
+def _ensure_sinhala_font():
+    """
+    Guarantee a real bold Sinhala TrueType font on Linux / GitHub Actions.
+    1. Checks standard system paths and fc-list :lang=si.
+    2. If missing on minimal runners, auto-downloads NotoSansSinhala-Bold.ttf into /tmp/bot_fonts/.
+    """
+    candidates = [
+        "/usr/share/fonts/truetype/noto/NotoSansSinhala-Bold.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansSinhala-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansSinhala-ExtraBold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSerifSinhala-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansSinhala-Regular.ttf",
+        os.path.join(tempfile.gettempdir(), "bot_fonts", "NotoSansSinhala-Bold.ttf"),
+    ]
+    for p in candidates:
+        if p and os.path.isfile(p) and os.path.getsize(p) > 20000:
+            return p
+
+    try:
+        out = subprocess.run(
+            ["fc-list", ":lang=si", "file"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout
+        found = [ln.split(":")[0].strip() for ln in out.splitlines() if ".ttf" in ln.lower() or ".otf" in ln.lower()]
+        bold_first = sorted(found, key=lambda x: (0 if "bold" in x.lower() else 1, 0 if "sans" in x.lower() else 1))
+        for fp in bold_first:
+            if os.path.isfile(fp) and os.path.getsize(fp) > 20000:
+                return fp
+    except Exception:
+        pass
+
+    font_dir = os.path.join(tempfile.gettempdir(), "bot_fonts")
+    os.makedirs(font_dir, exist_ok=True)
+    dest = os.path.join(font_dir, "NotoSansSinhala-Bold.ttf")
+    urls = [
+        "https://github.com/notofonts/sinhala/raw/main/fonts/NotoSansSinhala/hinted/ttf/NotoSansSinhala-Bold.ttf",
+        "https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoSansSinhala/NotoSansSinhala-Bold.ttf",
+        "https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssinhala/NotoSansSinhala%5Bwdth%2Cwght%5D.ttf",
+    ]
+    for u in urls:
+        try:
+            r = requests.get(u, timeout=30)
+            if r.status_code == 200 and len(r.content) > 25000:
+                with open(dest, "wb") as f:
+                    f.write(r.content)
+                print(f"Downloaded Sinhala bold font: {dest}")
+                return dest
+        except Exception as e:
+            print(f"Sinhala font download note ({u[:50]}): {str(e)[:80]}")
+    return FONT_PATH
+
+
+def _ensure_english_bold_font(fallback_path):
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        os.path.join(tempfile.gettempdir(), "bot_fonts", "Oswald-Bold.ttf"),
+    ]
+    for p in candidates:
+        if p and os.path.isfile(p) and os.path.getsize(p) > 15000:
+            return p
+    font_dir = os.path.join(tempfile.gettempdir(), "bot_fonts")
+    os.makedirs(font_dir, exist_ok=True)
+    dest = os.path.join(font_dir, "Oswald-Bold.ttf")
+    try:
+        r = requests.get(
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/oswald/static/Oswald-Bold.ttf",
+            timeout=25,
+        )
+        if r.status_code == 200 and len(r.content) > 15000:
+            with open(dest, "wb") as f:
+                f.write(r.content)
+            return dest
+    except Exception:
+        pass
+    return fallback_path
+
+
+def _load_ttf(font_path, size):
+    try:
+        from PIL import features
+        if features.check("raqm"):
+            return ImageFont.truetype(font_path, size, layout_engine=ImageFont.Layout.RAQM)
+    except Exception:
+        pass
+    return ImageFont.truetype(font_path, size)
+
+
+def generate_gemini_reference_thumbnail(orig_title, out_path, top_si, accent_si, story_context="", scp_badge=""):
     """
     Generate the complete 16:9 photorealistic cinematic Sinhala Horror Thumbnail in ONE pass
     via Gemini Image API, matching the exact realistic dark horror movie-still aesthetic:
     - Photorealistic live-action / hyper-detailed 8K horror photography (strictly NOT cartoon/comic)
     - Dramatic crimson-red emergency alarm backlight + cold icy cyan-teal right rim light
     - Deep dark gritty background on the left 45%
+    - Optional tilted weathered crimson-red 'SCP-XXX' rubber stamp above the title (when present)
     - Clean ultra-bold stacked straight horizontal Sinhala typography on the left:
       * Upper line(s): pure solid WHITE with thick solid black outline & drop shadow
       * Bottom impact line: vibrant glowing NEON YELLOW (#FFF000) with warm yellow outer glow
-    - STRICTLY ZERO SCP stamps, ZERO red stamp boxes, ZERO caution tape, ZERO cartoon flames
     """
     global _GEMINI_KEY_IDX
     if not GEMINI_API_KEYS or not GEMINI_IMAGE_MODELS:
@@ -2861,6 +2960,14 @@ def generate_gemini_reference_thumbnail(orig_title, out_path, top_si, accent_si,
     scene_desc = _build_realistic_horror_scene_prompt(
         orig_title, story_context=story_context, thumb_hook=f"{top_si} {accent_si}"
     )
+    stamp_block = (
+        f"1. RED STAMP BADGE (just above the Sinhala headline, slightly tilted upward-right at +8 degrees): "
+        f"A weathered, distressed crimson-red rectangular rubber stamp border containing bold distressed red text \"{scp_badge}\".\n"
+        if scp_badge
+        else ""
+    )
+    step_u = "2" if scp_badge else "1"
+    step_b = "3" if scp_badge else "2"
 
     full_prompt = (
         "Create a 16:9 widescreen PHOTOREALISTIC live-action dark horror movie-still YouTube thumbnail shot on an ARRI Alexa cinema camera "
@@ -2869,13 +2976,13 @@ def generate_gemini_reference_thumbnail(orig_title, out_path, top_si, accent_si,
         "STRICTLY photorealistic cinema photography — NOT cartoon, NOT comic book, NOT graphic novel, NOT anime, NOT cel-shaded, NO black ink outlines.\n\n"
         f"RIGHT SIDE SCENE (right 52% of frame): {scene_desc}\n\n"
         "LEFT SIDE TYPOGRAPHY (left 46% of frame, vertically centered over deep dark shadowed industrial background, straight horizontal 0-degree alignment):\n"
-        f"1. UPPER LINES (pure solid WHITE): Render the exact Sinhala text \"{top_si}\" stacked cleanly in 1 to 2 massive, ultra-bold, heavy display lines. "
+        f"{stamp_block}"
+        f"{step_u}. UPPER LINES (pure solid WHITE): Render the exact Sinhala text \"{top_si}\" stacked cleanly in 1 to 2 massive, ultra-bold, heavy display lines. "
         "Style the letters in crisp pure solid WHITE with a thick solid pitch-black outline and deep soft black drop shadow for maximum contrast.\n"
-        f"2. BOTTOM IMPACT LINE (directly underneath, glowing NEON YELLOW): Render the exact Sinhala text \"{accent_si}\" "
+        f"{step_b}. BOTTOM IMPACT LINE (directly underneath, glowing NEON YELLOW): Render the exact Sinhala text \"{accent_si}\" "
         "in massive ultra-bold vibrant glowing NEON YELLOW (#FFF000) letters with a bright warm golden-yellow outer glow and subtle dark shadow.\n\n"
         "STRICT RULES: Spell both Sinhala texts with 100% accuracy (exact Sinhala glyphs and vowel signs). "
-        "STRICTLY NO 'SCP' text, NO 'SCP-XXX' red stamps, NO classified stamps, NO caution tape, NO cartoon fire/flames on text, "
-        "NO English letters, NO numbers, NO watermarks, NO badges. Clean high-contrast cinematic horror YouTube thumbnail."
+        "STRICTLY NO caution tape, NO cartoon fire/flames on text, NO watermarks, NO extra random text. Clean high-contrast cinematic horror YouTube thumbnail."
     )
 
     num_keys = len(GEMINI_API_KEYS)
@@ -3130,17 +3237,58 @@ def _render_glowing_yellow_line(text, si_font, en_font):
     return out
 
 
+def _render_scp_red_stamp(badge_text, en_path):
+    """
+    Render a distressed crimson-red rectangular 'SCP-XXX' rubber stamp tilted upward-right (+8 deg),
+    matching the reference horror thumbnail aesthetic.
+    """
+    import random
+    rng = random.Random(hash(badge_text) & 0xFFFFFFFF)
+    font = _load_ttf(en_path, 52)
+    tmp_d = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    tb = tmp_d.textbbox((0, 0), badge_text, font=font)
+    tw, th = tb[2] - tb[0], tb[3] - tb[1]
+    pad_x, pad_y = 22, 14
+    bw, bh = tw + pad_x * 2, th + pad_y * 2
+
+    stamp = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(stamp)
+    # Subtle dark translucent backing + bold distressed crimson border & text
+    sd.rounded_rectangle([2, 2, bw - 3, bh - 3], radius=8, fill=(28, 4, 4, 145), outline=(218, 34, 34, 245), width=6)
+    sd.text((pad_x - tb[0], pad_y - tb[1] - 2), badge_text, font=font, fill=(232, 38, 38, 250))
+
+    # Add subtle rubber-stamp grunge speckles
+    for _ in range(95):
+        gx = rng.randint(4, bw - 5)
+        gy = rng.randint(4, bh - 5)
+        r = rng.randint(1, 3)
+        sd.ellipse([gx - r, gy - r, gx + r, gy + r], fill=(12, 4, 4, rng.randint(70, 150)))
+
+    # Soft dark drop shadow + crimson outer glow before rotating
+    pad = 20
+    canvas = Image.new("RGBA", (bw + pad * 2, bh + pad * 2), (0, 0, 0, 0))
+    sh = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle([pad + 3, pad + 6, pad + bw + 3, pad + bh + 6], radius=8, fill=(0, 0, 0, 200))
+    sh = sh.filter(ImageFilter.GaussianBlur(radius=7))
+    canvas = Image.alpha_composite(canvas, sh)
+    canvas.paste(stamp, (pad, pad), stamp)
+    return canvas.rotate(8.0, resample=Image.BICUBIC, expand=True)
+
+
 def make_thumb(video, thumb_path, title="භයානක අභිරහස් කතාව", orig_title=None, thumb_hook=None, story_context=""):
     """
     Generate a Reference-Matched 1280x720 Photorealistic Cinematic Dark Horror Sinhala Thumbnail:
     1. Primary (THUMB_ENGINE="auto" or "gemini"): Native Gemini Image API generates the complete
-       photorealistic horror movie still (crimson-red & cyan-teal dual lighting) + clean stacked
-       White/Yellow Sinhala typography in one shot — ZERO cartoon outlines, ZERO SCP stamps.
+       photorealistic horror movie still (crimson-red & cyan-teal dual lighting) + optional red SCP stamp
+       + clean stacked White/Yellow Sinhala typography in one shot.
     2. Fallback (or THUMB_ENGINE="pillow"): Cloudflare FLUX photorealistic horror artwork (or video frame)
-       + upgraded Pillow compositor with clean bold White+Black-Outline upper lines & Glowing Neon-Yellow impact line.
+       + upgraded Pillow compositor with auto-downloaded NotoSansSinhala-Bold font, optional tilted red SCP stamp,
+       bold White+Black-Outline upper lines & Glowing Neon-Yellow impact line.
     """
     w, h = 1280, 720
     raw_bg = thumb_path + "_raw_bg.jpg"
+
+    scp_badge = _extract_scp_badge_text(orig_title or "", title or "")
 
     raw_hook_str = (thumb_hook or title or "").strip()
     if "||" in raw_hook_str:
@@ -3170,6 +3318,7 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
             top_si=top_si,
             accent_si=accent_si,
             story_context=story_context,
+            scp_badge=scp_badge,
         ):
             return
 
@@ -3224,62 +3373,51 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         red_glow = red_glow.filter(ImageFilter.GaussianBlur(radius=65))
         canvas = Image.alpha_composite(canvas, red_glow)
 
-        sinhala_fonts = [
-            "/usr/share/fonts/truetype/noto/NotoSansSinhala-Bold.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansSinhala-Regular.ttf",
-            FONT_PATH,
-        ]
-        en_candidates = [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-            FONT_PATH,
-        ]
-        si_path = next((p for p in sinhala_fonts if os.path.exists(p)), FONT_PATH)
-        en_path = next((p for p in en_candidates if os.path.exists(p)), FONT_PATH)
+        si_path = _ensure_sinhala_font()
+        en_path = _ensure_english_bold_font(si_path)
+        print(f"Pillow Thumbnail Fonts -> Sinhala: {si_path} | English: {en_path}")
 
         # 3. Fit top_si into 1-2 HUGE clean horizontal WHITE lines on the left 46%
         tmp_d = ImageDraw.Draw(canvas)
         max_head_w = 570
         top_lines = [top_si]
-        best_si_f = best_en_f = ImageFont.load_default()
-        best_sz = 92
-        for sz in range(132, 60, -4):
-            try:
-                sf = ImageFont.truetype(si_path, sz)
-                ef = ImageFont.truetype(en_path, max(42, sz - 4))
-            except Exception:
-                break
+        best_sz = 84
+        best_si_f = _load_ttf(si_path, best_sz)
+        best_en_f = _load_ttf(en_path, best_sz - 4)
+        for sz in range(126, 56, -4):
+            sf = _load_ttf(si_path, sz)
+            ef = _load_ttf(en_path, max(40, sz - 4))
             pair = _split_balanced_two_lines(tmp_d, top_si, sf, ef) if len(top_si.split()) >= 2 else [top_si]
             if all(_measure_mixed_width(tmp_d, ln, sf, ef) <= max_head_w for ln in pair):
                 top_lines, best_si_f, best_en_f, best_sz = pair, sf, ef, sz
                 break
 
         # 4. Fit accent_si into 1 HUGE glowing NEON YELLOW impact line right underneath
-        acc_si_f = best_si_f
-        acc_en_f = best_en_f
-        acc_sz = min(148, best_sz + 24)
-        for sz in range(acc_sz, 64, -4):
-            try:
-                sf = ImageFont.truetype(si_path, sz)
-                ef = ImageFont.truetype(en_path, max(44, sz - 4))
-            except Exception:
-                break
+        acc_sz = min(142, best_sz + 24)
+        acc_si_f = _load_ttf(si_path, acc_sz)
+        acc_en_f = _load_ttf(en_path, max(42, acc_sz - 4))
+        for sz in range(acc_sz, 60, -4):
+            sf = _load_ttf(si_path, sz)
+            ef = _load_ttf(en_path, max(42, sz - 4))
             if _measure_mixed_width(tmp_d, accent_si, sf, ef) <= max_head_w:
                 acc_si_f, acc_en_f, acc_sz = sf, ef, sz
                 break
 
+        stamp_img = _render_scp_red_stamp(scp_badge, en_path) if scp_badge else None
         line_imgs = [_render_clean_white_outline_line(ln, best_si_f, best_en_f) for ln in top_lines]
         accent_img = _render_glowing_yellow_line(accent_si, acc_si_f, acc_en_f)
-        all_imgs = line_imgs + [accent_img]
+        all_imgs = ([stamp_img] if stamp_img else []) + line_imgs + [accent_img]
 
         plate_w = max(im.width for im in all_imgs) + 20
         step_top = int(best_sz * 1.18)
         y_offsets = []
         cur_y = 0
-        for idx_i, im_ln in enumerate(line_imgs):
+        if stamp_img:
+            y_offsets.append(cur_y)
+            cur_y += max(56, stamp_img.height - 46)
+        for im_ln in line_imgs:
             y_offsets.append(cur_y)
             cur_y += step_top
-        # Slight extra breathing room before the glowing yellow impact line
         y_offsets.append(cur_y + 4)
         plate_h = y_offsets[-1] + accent_img.height + 12
 
@@ -3290,7 +3428,7 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
 
         # Vertically and horizontally center the clean text stack in the left 48% negative space
         head_x = max(14, (int(w * 0.48) - plate_w) // 2)
-        head_y = max(36, (h - plate_h) // 2)
+        head_y = max(24, (h - plate_h) // 2)
         canvas.alpha_composite(plate, (head_x, head_y))
 
         canvas.convert("RGB").save(thumb_path, "JPEG", quality=95)
