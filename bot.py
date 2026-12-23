@@ -3389,28 +3389,30 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         en_path = _ensure_english_bold_font(si_path)
         print(f"Pillow Thumbnail Fonts -> Sinhala: {si_path} | English: {en_path}")
 
-        # 3. Fit top_si into 1-2 HUGE clean horizontal WHITE lines on the left 46%
+        # 3. Fit top_si into 1-2 HUGE clean horizontal WHITE lines STRICTLY inside the left 44%
         tmp_d = ImageDraw.Draw(canvas)
-        max_head_w = 570
+        max_head_w = 510
         top_lines = [top_si]
-        best_sz = 84
+        best_sz = 44
         best_si_f = _load_ttf(si_path, best_sz)
-        best_en_f = _load_ttf(en_path, best_sz - 4)
-        for sz in range(126, 56, -4):
+        best_en_f = _load_ttf(en_path, max(32, best_sz - 4))
+        for sz in range(118, 36, -4):
             sf = _load_ttf(si_path, sz)
-            ef = _load_ttf(en_path, max(40, sz - 4))
+            ef = _load_ttf(en_path, max(32, sz - 4))
             pair = _split_balanced_two_lines(tmp_d, top_si, sf, ef) if len(top_si.split()) >= 2 else [top_si]
             if all(_measure_mixed_width(tmp_d, ln, sf, ef) <= max_head_w for ln in pair):
                 top_lines, best_si_f, best_en_f, best_sz = pair, sf, ef, sz
                 break
 
-        # 4. Fit accent_si into 1 HUGE glowing NEON YELLOW impact line right underneath
-        acc_sz = min(142, best_sz + 24)
+        # 4. Fit accent_si into 1 HUGE glowing NEON YELLOW impact line STRICTLY inside the left 44%
+        #    (Never defaults to an oversized font if a 2-word accent is wide!)
+        acc_start_sz = min(126, best_sz + 20)
+        acc_sz = 44
         acc_si_f = _load_ttf(si_path, acc_sz)
-        acc_en_f = _load_ttf(en_path, max(42, acc_sz - 4))
-        for sz in range(acc_sz, 60, -4):
+        acc_en_f = _load_ttf(en_path, max(32, acc_sz - 4))
+        for sz in range(acc_start_sz, 36, -4):
             sf = _load_ttf(si_path, sz)
-            ef = _load_ttf(en_path, max(42, sz - 4))
+            ef = _load_ttf(en_path, max(32, sz - 4))
             if _measure_mixed_width(tmp_d, accent_si, sf, ef) <= max_head_w:
                 acc_si_f, acc_en_f, acc_sz = sf, ef, sz
                 break
@@ -3420,13 +3422,13 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         accent_img = _render_glowing_yellow_line(accent_si, acc_si_f, acc_en_f)
         all_imgs = ([stamp_img] if stamp_img else []) + line_imgs + [accent_img]
 
-        plate_w = max(im.width for im in all_imgs) + 20
+        plate_w = max(im.width for im in all_imgs) + 16
         step_top = int(best_sz * 1.18)
         y_offsets = []
         cur_y = 0
         if stamp_img:
             y_offsets.append(cur_y)
-            cur_y += max(56, stamp_img.height - 46)
+            cur_y += max(54, stamp_img.height - 46)
         for im_ln in line_imgs:
             y_offsets.append(cur_y)
             cur_y += step_top
@@ -3438,9 +3440,18 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
             lx = (plate_w - im_ln.width) // 2
             plate.alpha_composite(im_ln, (lx, oy))
 
-        # Vertically and horizontally center the clean text stack in the left 48% negative space
-        head_x = max(14, (int(w * 0.48) - plate_w) // 2)
-        head_y = max(24, (h - plate_h) // 2)
+        # Hard safety clamp: guarantee the entire caption block ALWAYS stays cleanly on the LEFT side (<= 580px wide)
+        max_plate_w = int(w * 0.455)
+        max_plate_h = int(h * 0.86)
+        if plate.width > max_plate_w or plate.height > max_plate_h:
+            shrink = min(max_plate_w / float(plate.width), max_plate_h / float(plate.height))
+            new_pw = max(120, int(round(plate.width * shrink)))
+            new_ph = max(120, int(round(plate.height * shrink)))
+            plate = plate.resize((new_pw, new_ph), Image.LANCZOS)
+
+        # Anchor strictly inside the left 47% zone (just like SCP-829 reference)
+        head_x = max(18, (int(w * 0.47) - plate.width) // 2)
+        head_y = max(24, (h - plate.height) // 2)
         canvas.alpha_composite(plate, (head_x, head_y))
 
         canvas.convert("RGB").save(thumb_path, "JPEG", quality=95)
