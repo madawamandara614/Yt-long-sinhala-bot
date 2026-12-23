@@ -179,8 +179,8 @@ CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID", "").strip()
 CF_API_TOKEN = os.getenv("CF_API_TOKEN", "").strip()
 CF_IMAGE_MODEL = os.getenv("CF_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell").strip()
 
-# Native Gemini Image Thumbnail Engine (Matches Dark Graphic-Novel + 3D Fiery Sinhala + Caution Tape style)
-# "auto" = tries Gemini Image API first, then falls back to Cloudflare FLUX + upgraded Pillow 3D compositor
+# Realistic Cinematic Dark Horror Thumbnail Engine (Photorealistic Red/Cyan Lighting + Clean White/Yellow Sinhala Text, ZERO SCP Stamps)
+# "auto" = tries Gemini Image API first, then falls back to Cloudflare FLUX photorealistic art + upgraded Pillow compositor
 THUMB_ENGINE = os.getenv("THUMB_ENGINE", "auto").strip().lower()
 GEMINI_IMAGE_MODELS = [
     m.strip()
@@ -595,10 +595,10 @@ def get_video_title_oembed(vid):
             timeout=10,
         )
         if r.status_code == 200:
-            return r.json().get("title", "SCP Mystery Story")
+            return r.json().get("title", "Horror Mystery Story")
     except Exception:
         pass
-    return "SCP Mystery Story"
+    return "Horror Mystery Story"
 
 
 def _cleanup_partial(dest):
@@ -1214,7 +1214,7 @@ def group_segments_into_chapters(segments, total_video_sec, max_frames=None, tar
 
 def polish_sinhala_for_tts(raw_script, target_words=0, is_first=False):
     """
-    Dedicated Sinhala Voiceover & Retention Proofreader (matches sinhala-frame-script-editor):
+    Dedicated Sinhala Voiceover & Retention Proofreader:
     - Fixes spelling, grammar, awkward literal translations, and cut-off sentences.
     - Strips any cliché channel intros in Frame 1.
     - Converts ALL remaining English letters, digits, codes, and abbreviations into clean phonetic Sinhala.
@@ -1290,7 +1290,7 @@ def _extract_story_fact_sheet(chapters, title):
 
 def write_continuous_sinhala_story(chapters, title):
     """
-    High-Retention, Anti-Skip Sinhala Storytelling Engine (modeled on sinhala-frame-script-editor):
+    High-Retention, Anti-Skip Sinhala Storytelling Engine:
     - Frame 1 opens directly with a gripping 2-3 sentence curiosity hook (ZERO generic greetings/intros).
     - Every frame matches its exact [start - end] visual window with zero filler, tight escalating pacing,
       and subtle curiosity bridges (open loops) into the next frame.
@@ -2137,7 +2137,7 @@ def _has_sinhala(text):
 
 def _clean_thumb_caption(text):
     t = re.sub(r'["`*#_~<>|\[\]()]', "", text or "")
-    t = re.sub(r"^(?:caption|hook|title|thumbnail)\s*[:\-]\s*", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"^(?:caption|hook|title|thumbnail|top|accent|main|line\d*)\s*[:\-]\s*", "", t, flags=re.IGNORECASE)
     t = re.sub(r"\s+", " ", t).strip()
     t = re.sub(r"^[^\u0D80-\u0DFFA-Za-z0-9]+", "", t).strip()
     return t
@@ -2167,9 +2167,12 @@ def _strip_scp_words(text):
 
 def generate_viral_thumbnail_caption(orig_title, story_context=""):
     """
-    Craft ultra-punchy, mobile-legible 2-part Sinhala thumbnail copy (matching @thugnail):
-    - MAIN_TEXT: 2 to 4 short shocking Sinhala words (e.g. 'මිනිස් මස් බර්ගර්!', 'සිරුර හොරකම් කළ සතා!')
-    - TAPE_TEXT: 3 to 4 short curiosity-gap words for the hazard caution tape (e.g. 'අතුරුදහන් අයගේ රහස!')
+    Craft ultra-punchy, mobile-legible 2-part Sinhala thumbnail copy matching the clean
+    cinematic horror poster layout (White top lines + Glowing Yellow bottom punchline):
+    - TOP_TEXT: 2 to 4 short Sinhala setup words rendered in bold WHITE with thick black outline
+      (e.g. 'මරණය කලින්ම කියන', 'මිනිස් සිරුරු හොරකම් කරන', 'රෑට පණ එන භයානක')
+    - ACCENT_TEXT: 1 to 2 short explosive Sinhala subject/punchline words rendered in glowing NEON YELLOW
+      (e.g. 'පිළිමය!', 'බිහිසුණු සතා!', 'අභිරහස!')
     - STRICTLY ZERO 'SCP' text, ZERO codes, ZERO English letters, ZERO generic filler.
     """
     context_snip = (story_context or "").strip()[:2600]
@@ -2177,23 +2180,23 @@ def generate_viral_thumbnail_caption(orig_title, story_context=""):
         "ඔබ ශ්‍රී ලංකාවේ අතිශය ජනප්‍රිය Horror / Mystery YouTube නාලිකාවක (Dark Files LK) "
         "ප්‍රධාන Thumbnail Copywriter කෙනෙකි.\n"
         "ලබා දී ඇති කතාව හොඳින් කියවා, අවසාන රහස spoil නොකර, ජංගම දුරකථනයෙන් පවා එක බැල්මෙන්ම "
-        "click කරන්න හිතෙන කොටස් 2ක කෙටි සිංහල Thumbnail Text එකක් සාදන්න:\n"
-        "  1) MAIN: උඩින් ලොකු 3D අකුරින් දාන වචන 2-4ක අතිශය තියුණු කෙටි ශීර්ෂය "
-        "(උදා: 'මිනිස් මස් බර්ගර්!', 'සිරුර හොරකම් කළ සතා!', 'මිනිස්සු මරන මාරාන්තික වැල!')\n"
-        "  2) TAPE: යටින් කහ-කළු අනතුරු පටියේ දාන වචන 3-4ක කුතුහලය අවුස්සන පේළිය "
-        "(උදා: 'අතුරුදහන් අයගේ රහස!', 'ඇඟම වෙනස් වෙන රහස!', 'කැලෑවේ බිහිසුණු රහස!')\n\n"
+        "click කරන්න හිතෙන කොටස් 2ක කෙටි සිංහල Thumbnail Text එකක් සාදන්න (උදා: 'මරණය කලින්ම කියන || පිළිමය!'):\n"
+        "  1) TOP: උඩ පේළි 1-2ක සුදු පාට ලොකු අකුරින් දාන වචන 2-4ක කුතුහලය අවුස්සන කොටස "
+        "(උදා: 'මරණය කලින්ම කියන', 'ඇහැ ගැටුණොත් මරන', 'මිනිස්සු ගිලින අභිරහස්')\n"
+        "  2) ACCENT: යටම පේළියේ දීප්තිමත් කහ පාටින් ලොකුවට දාන වචන 1-2ක ප්‍රධාන වස්තුව හෝ කම්පන වචනය "
+        "(උදා: 'පිළිමය!', 'අමනුෂ්‍යයා!', 'බිහිසුණු රහස!')\n\n"
         "දැඩි නීති:\n"
         "1. කිසිම තැනක 'SCP', 'එස් සී පී', කේත අංක, ඉංග්‍රීසි අකුරු හෝ ඉලක්කම් දාන්න එපා!\n"
         "2. සිංහල අක්ෂර වින්‍යාස (හල් කිරීම් ්, ඉස්පිලි ි/ී, කොම්බු ෙ) 100% නිවැරදිව ලියන්න.\n"
-        "3. වචන කෙටි හා තියුණු විය යුතුයි (MAIN වචන 2-4, TAPE වචන 3-4) — දිග වාක්‍ය එපා!\n"
+        "3. TOP සහ ACCENT එකට කියවද්දී තේරුම් ඇති එකම ප්‍රබල වාක්‍ය ඛණ්ඩයක් විය යුතුයි (මුළු වචන 3-6 අතර).\n"
         "4. 'මේ භයානක සත්‍යය දැනගත්තොත් පුදුම වෙයි', 'ඇඟ හිරිවැටෙනවා' වගේ පොදු වාක්‍ය තහනම්!\n"
         "5. ප්‍රතිදානය හරියටම මේ ආකෘතියෙන් එක පේළියකින් පමණක් දෙන්න:\n"
-        "   MAIN_TEXT || TAPE_TEXT"
+        "   TOP_TEXT || ACCENT_TEXT"
     )
     user_prompt = f"Original Video Title: {orig_title}\n"
     if context_snip:
         user_prompt += f"\nVideo Story Summary:\n{context_snip}\n"
-    user_prompt += "\nOutput ONLY one line in exact format: MAIN_TEXT || TAPE_TEXT (short pure Sinhala, ZERO 'SCP'):"
+    user_prompt += "\nOutput ONLY one line in exact format: TOP_TEXT || ACCENT_TEXT (short pure Sinhala, ZERO 'SCP'):"
 
     for attempt in range(3):
         try:
@@ -2208,21 +2211,20 @@ def generate_viral_thumbnail_caption(orig_title, story_context=""):
                 s = re.sub(r"^\s*[\d\-\*\•\)\.]+\s*", "", ln).strip()
                 if "||" in s:
                     p1, p2 = s.split("||", 1)
-                    p1 = _strip_scp_words(_clean_thumb_caption(re.sub(r"^MAIN\s*[:\-]\s*", "", p1, flags=re.I)))
-                    p2 = _strip_scp_words(_clean_thumb_caption(re.sub(r"^TAPE\s*[:\-]\s*", "", p2, flags=re.I)))
+                    p1 = _strip_scp_words(_clean_thumb_caption(re.sub(r"^(?:TOP|MAIN)\s*[:\-]\s*", "", p1, flags=re.I)))
+                    p2 = _strip_scp_words(_clean_thumb_caption(re.sub(r"^(?:ACCENT|BOTTOM|TAPE)\s*[:\-]\s*", "", p2, flags=re.I)))
                     if not _is_generic_hook(p1) and 2 <= len(p1.split()) <= 5:
                         if len(p1.split()) > 4 or len(p1) > 32:
-                            p1 = " ".join(p1.split()[:4]).rstrip(",.;:-")
-                            if not p1.endswith("!"):
-                                p1 += "!"
-                        if _is_generic_hook(p2) or not (2 <= len(p2.split()) <= 5):
-                            p2 = "අභිරහස් බිහිසුණු රහස!"
-                        elif len(p2.split()) > 4 or len(p2) > 32:
-                            p2 = " ".join(p2.split()[:4]).rstrip(",.;:-")
+                            p1 = " ".join(p1.split()[:4]).rstrip(",.;:-!")
+                        if _is_generic_hook(p2) or not (1 <= len(p2.split()) <= 3):
+                            p2 = "භයානක අභිරහස!"
+                        else:
+                            if len(p2.split()) > 2 or len(p2) > 22:
+                                p2 = " ".join(p2.split()[:2]).rstrip(",.;:-")
                             if not p2.endswith("!"):
                                 p2 += "!"
                         combined = f"{p1} || {p2}"
-                        print(f"Generated @thugnail-style Thumbnail Texts: {combined}")
+                        print(f"Generated Realistic Horror Thumbnail Texts: {combined}")
                         return combined
         except Exception as e:
             print(f"Thumbnail caption AI attempt {attempt + 1} note: {str(e)[:140]}")
@@ -2233,10 +2235,11 @@ def generate_viral_thumbnail_caption(orig_title, story_context=""):
             if any(skip in s for skip in ("අද අපි කතා කරන්න", "සබ්ස්ක්‍රයිබ්")):
                 continue
             words = _strip_scp_words(_clean_thumb_caption(s)).split()
-            if len(words) >= 3:
-                dyn = " ".join(words[:3]).rstrip(",.;:-") + "!"
-                if not _is_generic_hook(dyn):
-                    combined = f"{dyn} || අභිරහස් බිහිසුණු රහස!"
+            if len(words) >= 4:
+                top_w = " ".join(words[:3]).rstrip(",.;:-!")
+                acc_w = words[3].rstrip(",.;:-") + "!"
+                if not _is_generic_hook(top_w):
+                    combined = f"{top_w} || {acc_w}"
                     print(f"Extracted Dynamic Story Thumbnail Texts: {combined}")
                     return combined
     return ""
@@ -2244,11 +2247,16 @@ def generate_viral_thumbnail_caption(orig_title, story_context=""):
 
 def generate_youtube_metadata(orig_title, story_context=""):
     dedicated_hook = generate_viral_thumbnail_caption(orig_title, story_context=story_context)
-    main_only = dedicated_hook.split("||")[0].strip() if "||" in dedicated_hook else dedicated_hook
-    fallback_hook = dedicated_hook or "මාරාන්තික අභිරහස් රහස! || ඇසින් දුටු බිහිසුණු සත්‍යය!"
-    fallback_title = _sanitize_youtube_text(f"{main_only or 'මාරාන්තික අභිරහස් රහස!'} | සිංහල භයානක අභිරහස් කතාව", 95)
+    full_phrase = (
+        dedicated_hook.replace("||", " ").strip()
+        if "||" in dedicated_hook
+        else dedicated_hook
+    )
+    full_phrase = re.sub(r"\s+", " ", full_phrase).strip()
+    fallback_hook = dedicated_hook or "මරණය කලින්ම කියන || භයානක අභිරහස!"
+    fallback_title = _sanitize_youtube_text(f"{full_phrase or 'මාරාන්තික අභිරහස් රහස!'} | සිංහල භයානක අභිරහස් කතාව", 95)
     fallback_desc = _sanitize_youtube_text(
-        f"{main_only or 'මාරාන්තික අභිරහස් රහස!'}\n\n"
+        f"{full_phrase or 'මාරාන්තික අභිරහස් රහස!'}\n\n"
         "සාමාන්‍ය දෙයක් වගේ පෙනුණු මේ සිදුවීම පිටුපස තිබුණේ හිතාගන්නවත් බැරි බිහිසුණු රහසක්...\n"
         "අවසානය තෙක්ම බලලා ඔයාගේ අදහස පහළින් Comment කරන්න!\n\n"
         "තවත් මෙවැනි භයානක හා අභිරහස් කතා සඳහා Dark Files LK Subscribe කරලා Bell icon එක click කරන්න.\n\n"
@@ -2263,8 +2271,8 @@ def generate_youtube_metadata(orig_title, story_context=""):
         "2-part thumbnail hook, suspenseful description, and tags tailored to general Sinhala viewers.\n"
         "STRICT RULES:\n"
         "1. 'title' MUST be an irresistible, curiosity-driven SINHALA (or Sinhala-led) title under 85 characters. "
-        "OMIT 'SCP' codes up front! Never start with emojis.\n"
-        "2. 'thumb_hook' MUST be in exact format 'MAIN_HOOK || TAPE_HOOK' (MAIN: 2-4 short Sinhala words, TAPE: 3-4 short Sinhala words; "
+        "OMIT 'SCP' codes completely! Never start with emojis.\n"
+        "2. 'thumb_hook' MUST be in exact format 'TOP_TEXT || ACCENT_WORD' (TOP: 2-4 short Sinhala setup words, ACCENT: 1-2 short Sinhala punchline words ending with '!'; "
         "STRICTLY NO 'SCP', NO English letters, NO digits, NO emojis).\n"
         "3. 'description' MUST follow this exact structure in Sinhala: "
         "(a) Punchy 1-line opening hook, (b) 2-3 suspenseful teaser paragraphs summarizing the mystery WITHOUT spoiling the ending twist, "
@@ -2279,7 +2287,7 @@ def generate_youtube_metadata(orig_title, story_context=""):
         raw = ai_generate(sys_prompt, user_msg, max_tokens=1600)
         m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
         parsed = json.loads(m.group(0) if m else raw)
-        raw_title = re.sub(r"^[\W_]+", "", _sanitize_youtube_text(parsed.get("title") or "", 95)).strip()
+        raw_title = _strip_scp_words(re.sub(r"^[\W_]+", "", _sanitize_youtube_text(parsed.get("title") or "", 95))).strip()
         raw_hook = _sanitize_youtube_text(parsed.get("thumb_hook") or "", 90)
         yt_desc = _sanitize_youtube_text(parsed.get("description") or fallback_desc, 4800)
         yt_tags = [str(t)[:30] for t in (parsed.get("tags") or fallback_tags)[:10] if str(t).strip()]
@@ -2290,9 +2298,13 @@ def generate_youtube_metadata(orig_title, story_context=""):
             p1, p2 = raw_hook.split("||", 1)
             thumb_hook = f"{_strip_scp_words(_clean_thumb_caption(p1))} || {_strip_scp_words(_clean_thumb_caption(p2))}"
         else:
-            title_part = _strip_scp_words(_clean_thumb_caption(yt_title.split("|")[0].strip()))
-            t_main = " ".join(title_part.split()[:4]) if _has_sinhala(title_part) else "මාරාන්තික අභිරහස් රහස!"
-            thumb_hook = f"{t_main} || අභිරහස් බිහිසුණු සත්‍යය!"
+            title_words = _strip_scp_words(_clean_thumb_caption(yt_title.split("|")[0].strip())).split()
+            if len(title_words) >= 3 and _has_sinhala(" ".join(title_words)):
+                t_top = " ".join(title_words[:3])
+                t_acc = title_words[3].rstrip("!.") + "!" if len(title_words) > 3 else "අභිරහස!"
+                thumb_hook = f"{t_top} || {t_acc}"
+            else:
+                thumb_hook = "මාරාන්තික අභිරහස් || බිහිසුණු සත්‍යය!"
         print(f"Generated Sinhala Title: {yt_title}")
         print(f"Final Thumbnail Hook: {thumb_hook}")
         return yt_title, yt_desc, (yt_tags or fallback_tags), thumb_hook
@@ -2659,7 +2671,7 @@ def _build_continuous_master_audio(audio_clips, out_aac, wd, xfade_sec=0.04):
     return media_duration(out_aac)
 
 
-def final_edit(vid, video, out, wd, title="SCP Horror Story", enable_review=True):
+def final_edit(vid, video, out, wd, title="Horror Mystery Story", enable_review=True):
     """
     Zero-Silence Continuous-Voice & Speed-Balanced Full-Video Engine:
     1. Splits the full video into N <= MAX_TIME_FRAMES contiguous time frames.
@@ -2776,44 +2788,49 @@ def final_edit(vid, video, out, wd, title="SCP Horror Story", enable_review=True
 
 
 # ==================================================================
-# Advanced @thugnail Engine (Reference-Matched Dark Graphic-Novel Art
-# + Massive Horizontal 3D Fiery Sinhala Title + Weathered Caution Tape)
+# Realistic Cinematic Dark Horror Thumbnail Engine (Photorealistic 8K
+# Red/Cyan Dual-Tone Lighting + Clean White & Glowing Yellow Sinhala Text
+# — ZERO Cartoon/Comic Outlines, ZERO SCP Stamps, ZERO Caution Tape)
 # ==================================================================
-def _build_graphic_novel_scene_prompt(orig_title, story_context="", thumb_hook=""):
+def _build_realistic_horror_scene_prompt(orig_title, story_context="", thumb_hook=""):
     """
-    Use Gemini to craft a 100% story-specific dark graphic-novel horror scene description
-    matching the cool-teal shadow / warm-flashlight comic-book aesthetic.
+    Use Gemini to craft a 100% story-specific, PHOTOREALISTIC cinematic dark horror movie-still
+    scene description matching the reference thumbnail's live-action / hyper-real 3D aesthetic
+    (gritty textures, dramatic crimson-red emergency backlight + icy cyan-teal rim light).
     """
     clean_title = _strip_scp_words(re.sub(r"\s+", " ", (orig_title or "Dark Horror Mystery")).strip()) or "Dark Horror Mystery"
     story_snip = (story_context or "").strip()[:2200]
 
     fallback_scene = (
-        f"On the RIGHT 55% of the frame, a terrified human witness holding a bright glowing flashlight "
-        f"illuminating a terrifying horror creature or sinister anomaly inspired by '{clean_title}' in a decaying dark corridor, "
-        f"dramatic volumetric flashlight beam, cool dark slate-teal shadows, swirling atmospheric mist"
+        f"On the RIGHT 55% of the frame, a hyper-realistic, terrifying horror entity or cursed artifact inspired by '{clean_title}', "
+        f"weathered gritty real-world textures, standing inside a dark rusted underground industrial chamber, "
+        f"lit by an intense glowing crimson-red emergency alarm light from behind-left and sharp cold cyan-teal rim light from the right, "
+        f"swirling volumetric mist, shallow depth of field, 8K live-action horror movie still photography"
     )
 
     art_director_sys = (
-        "You are an elite YouTube Horror Thumbnail Art Director designing a dark graphic-novel comic illustration.\n"
+        "You are a Hollywood Horror Movie Poster & YouTube Thumbnail Director creating a PHOTOREALISTIC live-action film still.\n"
         "Read the story summary below and describe ONLY the visual scene on the RIGHT 55% of the frame in 45-65 vivid English words:\n"
-        "1. Depict THIS story's exact shocking moment: a terrified human witness (e.g., police officer, doctor, explorer, guard) "
-        "on the far right holding a bright glowing flashlight pointed at the story's primary monster, cursed object, or eerie anomaly in the center-right.\n"
-        "2. Style: bold semi-realistic dark graphic-novel / comic-book horror illustration with crisp black ink outlines, "
-        "painterly shading, dramatic terrified facial expressions, cool dark slate-teal ambient shadows, decaying environment, and a bright warm volumetric flashlight beam.\n"
-        "3. Keep the LEFT 45% as deep dark shadowed wall/negative space so huge fiery Sinhala text pops cleanly.\n"
-        "4. YouTube-safe intense suspense (no excessive graphic gore). STRICTLY NO 'SCP' mentions, NO text, NO logos.\n"
-        "5. Output ONLY the English scene description."
+        "1. Depict THIS story's exact main eerie entity, cursed object, creature, or terrifying figure positioned prominently on the RIGHT 50-55% of the frame, "
+        "captured as a hyper-detailed close-up / medium-shot movie still (realistic weathered skin, cracked stone, rusted metal, grime, lifelike eyes, cinematic texture).\n"
+        "2. Visual Style: ULTRA-REALISTIC photorealistic dark horror cinema photography, Unreal Engine 5 / ARRI Alexa film look, "
+        "shallow depth of field, gritty atmospheric fog. STRICTLY NO cartoon, NO comic-book, NO graphic novel, NO anime, NO ink outlines, NO illustration.\n"
+        "3. Signature Dual-Tone Lighting: A glowing crimson-red emergency alarm light behind/left of the subject casting dramatic red volumetric haze and red rim highlights, "
+        "contrasted with cold icy cyan-teal rim lighting from the far right edge inside a dark rusted industrial/underground room.\n"
+        "4. Keep the LEFT 45% as deep dark shadowed rusted-wall negative space so large white and yellow Sinhala text pops cleanly.\n"
+        "5. YouTube-safe intense suspense (no excessive graphic gore). STRICTLY NO 'SCP' mentions, NO red stamps, NO text, NO logos, NO caution tape.\n"
+        "6. Output ONLY the English scene description."
     )
     art_user = f"Story Theme: {clean_title}\n"
     if thumb_hook:
         art_user += f"Thumbnail Hook Theme: {thumb_hook}\n"
     if story_snip:
         art_user += f"Story Summary:\n{story_snip}\n"
-    art_user += "\nWrite ONLY the 45-65 word English graphic-novel scene description:"
+    art_user += "\nWrite ONLY the 45-65 word English photorealistic horror movie-still scene description:"
 
     try:
         if GEMINI_API_KEYS:
-            ai_p = gemini_generate(art_director_sys, art_user, max_tokens=1024, temperature=0.75)
+            ai_p = gemini_generate(art_director_sys, art_user, max_tokens=1024, temperature=0.72)
         else:
             ai_p = ai_generate(art_director_sys, art_user, max_tokens=1024)
         ai_p = (ai_p or "").strip().strip("\"'`")
@@ -2821,44 +2838,44 @@ def _build_graphic_novel_scene_prompt(orig_title, story_context="", thumb_hook="
         if ai_p and len(ai_p) > 30:
             return ai_p
     except Exception as e:
-        print(f"Scene art-director note ({str(e)[:120]}), using theme-based scene.")
+        print(f"Scene art-director note ({str(e)[:120]}), using theme-based realistic scene.")
     return fallback_scene
 
 
-def generate_gemini_reference_thumbnail(orig_title, out_path, main_si, tape_si, story_context=""):
+def generate_gemini_reference_thumbnail(orig_title, out_path, top_si, accent_si, story_context=""):
     """
-    Generate the complete 16:9 viral Sinhala Horror Thumbnail in ONE pass via Gemini Image API
-    (gemini-3.1-flash-image / gemini-3-pro-image / gemini-nano-banana-3), matching the exact
-    reference style:
-    - Semi-realistic dark graphic-novel / comic-horror illustration on the right 55%
-    - Cool dark teal-slate corridor lighting + bright warm volumetric flashlight beam
-    - Deep pitch-dark moody background on the left 45%
-    - HUGE horizontal 2-line 3D extruded molten gold-to-crimson Sinhala title with fire wisps & sparks
-    - Weathered diagonal yellow-and-black hazard caution tape below (+7 deg tilt) with bold black Sinhala text
+    Generate the complete 16:9 photorealistic cinematic Sinhala Horror Thumbnail in ONE pass
+    via Gemini Image API, matching the exact realistic dark horror movie-still aesthetic:
+    - Photorealistic live-action / hyper-detailed 8K horror photography (strictly NOT cartoon/comic)
+    - Dramatic crimson-red emergency alarm backlight + cold icy cyan-teal right rim light
+    - Deep dark gritty background on the left 45%
+    - Clean ultra-bold stacked straight horizontal Sinhala typography on the left:
+      * Upper line(s): pure solid WHITE with thick solid black outline & drop shadow
+      * Bottom impact line: vibrant glowing NEON YELLOW (#FFF000) with warm yellow outer glow
+    - STRICTLY ZERO SCP stamps, ZERO red stamp boxes, ZERO caution tape, ZERO cartoon flames
     """
     global _GEMINI_KEY_IDX
     if not GEMINI_API_KEYS or not GEMINI_IMAGE_MODELS:
         return False
 
-    scene_desc = _build_graphic_novel_scene_prompt(
-        orig_title, story_context=story_context, thumb_hook=f"{main_si} - {tape_si}"
+    scene_desc = _build_realistic_horror_scene_prompt(
+        orig_title, story_context=story_context, thumb_hook=f"{top_si} {accent_si}"
     )
 
     full_prompt = (
-        "Create a 16:9 widescreen YouTube horror thumbnail in bold semi-realistic dark graphic-novel comic illustration style "
-        "with crisp black ink outlines, painterly shading, cool dark slate-teal ambient shadows, atmospheric fog, and dramatic lighting.\n\n"
-        f"RIGHT SIDE SCENE (right 55% of frame): {scene_desc}\n\n"
-        "LEFT SIDE TYPOGRAPHY (left 45% of frame, over deep pitch-dark shadowed background):\n"
-        f"1. MAIN HEADLINE (HORIZONTAL, 0-degree straight alignment, NOT tilted): Render the exact Sinhala text \"{main_si}\" "
-        "stacked cleanly in 2 massive, ultra-bold, blocky 3D extruded display lines occupying the upper-left and mid-left. "
-        "Style the letters with a molten bright gold-yellow top highlight transitioning into fiery orange and deep metallic crimson red, "
-        "thick dark bronze-red 3D block depth, bright glowing golden bevel rims, fiery orange outer glow, subtle rising flame wisps, and floating glowing orange ember sparks.\n"
-        f"2. CAUTION TAPE BANNER (directly below the main headline, angled upward-right at +7 degrees, extending from the far left edge): "
-        "A weathered, distressed yellow-and-black hazard caution tape with diagonal black stripes strictly along the top and bottom borders, "
-        "subtle grunge scuffs and a slightly torn edge, displaying the exact Sinhala text "
-        f"\"{tape_si}\" in ultra-bold solid pitch-black Sinhala lettering centered cleanly across the yellow band.\n\n"
+        "Create a 16:9 widescreen PHOTOREALISTIC live-action dark horror movie-still YouTube thumbnail shot on an ARRI Alexa cinema camera "
+        "with hyper-detailed realistic textures, gritty rusted industrial shadows, atmospheric fog, and dramatic dual-tone lighting "
+        "(glowing crimson-red emergency alarm light from the center-back + sharp cold cyan-teal rim light from the right edge). "
+        "STRICTLY photorealistic cinema photography — NOT cartoon, NOT comic book, NOT graphic novel, NOT anime, NOT cel-shaded, NO black ink outlines.\n\n"
+        f"RIGHT SIDE SCENE (right 52% of frame): {scene_desc}\n\n"
+        "LEFT SIDE TYPOGRAPHY (left 46% of frame, vertically centered over deep dark shadowed industrial background, straight horizontal 0-degree alignment):\n"
+        f"1. UPPER LINES (pure solid WHITE): Render the exact Sinhala text \"{top_si}\" stacked cleanly in 1 to 2 massive, ultra-bold, heavy display lines. "
+        "Style the letters in crisp pure solid WHITE with a thick solid pitch-black outline and deep soft black drop shadow for maximum contrast.\n"
+        f"2. BOTTOM IMPACT LINE (directly underneath, glowing NEON YELLOW): Render the exact Sinhala text \"{accent_si}\" "
+        "in massive ultra-bold vibrant glowing NEON YELLOW (#FFF000) letters with a bright warm golden-yellow outer glow and subtle dark shadow.\n\n"
         "STRICT RULES: Spell both Sinhala texts with 100% accuracy (exact Sinhala glyphs and vowel signs). "
-        "NO English text, NO 'SCP' logos or codes, NO extra watermarks, NO badges. High-contrast YouTube thumbnail composition."
+        "STRICTLY NO 'SCP' text, NO 'SCP-XXX' red stamps, NO classified stamps, NO caution tape, NO cartoon fire/flames on text, "
+        "NO English letters, NO numbers, NO watermarks, NO badges. Clean high-contrast cinematic horror YouTube thumbnail."
     )
 
     num_keys = len(GEMINI_API_KEYS)
@@ -2878,7 +2895,7 @@ def generate_gemini_reference_thumbnail(orig_title, out_path, main_si, tape_si, 
                 },
             }
             try:
-                print(f"Generating full reference-style thumbnail via Gemini Image API ({model})...")
+                print(f"Generating photorealistic horror thumbnail via Gemini Image API ({model})...")
                 r = requests.post(endpoint, headers=headers, json=payload, timeout=110)
                 if r.status_code == 429:
                     _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
@@ -2915,7 +2932,7 @@ def generate_gemini_reference_thumbnail(orig_title, out_path, main_si, tape_si, 
                     im = im.crop((left, top, left + tw, top + th))
                     im.save(out_path, "JPEG", quality=95)
                     _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
-                    print(f"Gemini Image API ({model}) thumbnail generated ({tw}x{th})!")
+                    print(f"Gemini Image API ({model}) photorealistic thumbnail generated ({tw}x{th})!")
                     return True
                 finally:
                     if os.path.exists(tmp_raw):
@@ -2927,23 +2944,24 @@ def generate_gemini_reference_thumbnail(orig_title, out_path, main_si, tape_si, 
 
 def generate_cf_horror_bg(orig_title, out_path, story_context="", thumb_hook=""):
     """
-    Generate a 100% VIDEO-SPECIFIC, high-CTR 16:9 dark graphic-novel / comic-horror illustration
-    via Cloudflare Workers AI (FLUX) for the Pillow 3D compositor fallback.
+    Generate a 100% VIDEO-SPECIFIC, PHOTOREALISTIC 16:9 dark horror cinema still
+    via Cloudflare Workers AI (FLUX) for the Pillow compositor fallback.
     """
     if not (CF_ACCOUNT_ID and CF_API_TOKEN):
         return False
 
-    scene_desc = _build_graphic_novel_scene_prompt(
+    scene_desc = _build_realistic_horror_scene_prompt(
         orig_title, story_context=story_context, thumb_hook=thumb_hook
     )
     img_prompt = (
-        f"Bold semi-realistic dark graphic-novel comic-book horror illustration, crisp black ink outlines, "
-        f"painterly shading, cool dark slate-teal shadows and atmospheric mist. {scene_desc}. "
-        f"The entire LEFT 46% of the frame is deep pitch-dark shadowy wall negative space for bold title text. "
-        f"16:9 widescreen, high contrast, YouTube-safe eerie horror, strictly no text, no letters, no numbers, no SCP logos, no caution tape, no watermarks"
+        f"Photorealistic 8K live-action dark horror movie still, shot on 35mm cinema lens, hyper-detailed gritty textures, "
+        f"dramatic crimson-red emergency backlight and sharp cold cyan-teal rim lighting, atmospheric mist. {scene_desc}. "
+        f"The entire LEFT 46% of the frame is deep dark shadowed rusted industrial wall negative space for clean bold title text. "
+        f"16:9 widescreen, high contrast, strictly realistic photography, NOT cartoon, NOT comic book, NOT anime, NOT illustration, "
+        f"strictly no text, no letters, no numbers, no SCP stamps, no logos, no caution tape, no watermarks"
     )
-    print(f"@thugnail Graphic-Novel Art Prompt: {img_prompt[:190]}...")
-    print("Generating dark graphic-novel horror artwork via Cloudflare Workers AI (flux-1-schnell)...")
+    print(f"Photorealistic Horror Art Prompt: {img_prompt[:190]}...")
+    print("Generating photorealistic horror artwork via Cloudflare Workers AI (flux-1-schnell)...")
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{CF_IMAGE_MODEL}"
     headers = {
         "Authorization": f"Bearer {CF_API_TOKEN}",
@@ -2983,7 +3001,7 @@ def generate_cf_horror_bg(orig_title, out_path, story_context="", thumb_hook="")
                 top = (nh - th) // 2
                 im = im.crop((left, top, left + tw, top + th))
                 im.save(out_path, "JPEG", quality=94)
-                print(f"Cloudflare AI graphic-novel illustration generated ({im.width}x{im.height})!")
+                print(f"Cloudflare AI photorealistic artwork generated ({im.width}x{im.height})!")
                 return True
             finally:
                 if os.path.exists(tmp_raw):
@@ -3041,297 +3059,126 @@ def _measure_mixed_width(draw, text, si_font, en_font):
     return total
 
 
-def _extract_scp_code(orig_title, yt_title):
-    for t in (orig_title or "", yt_title or ""):
-        m = re.search(r"SCP[\s\-]*(\d{2,5})", t, flags=re.IGNORECASE)
-        if m:
-            return "SCP", m.group(1)
-    return "SCP", "FILE"
-
-
-def _make_metallic_fire_gradient(w, h, top_rgb, mid1_rgb, mid2_rgb, bot_rgb):
-    """4-stop molten gold-to-crimson metallic vertical gradient for chunky 3D Sinhala text."""
-    grad = Image.new("RGBA", (w, h), (0, 0, 0, 255))
-    gd = ImageDraw.Draw(grad)
-    s1 = max(1, int(h * 0.30))
-    s2 = max(s1 + 1, int(h * 0.65))
-    for y in range(h):
-        if y <= s1:
-            t = y / float(s1)
-            c = tuple(int(top_rgb[k] + (mid1_rgb[k] - top_rgb[k]) * t) for k in range(3))
-        elif y <= s2:
-            t = (y - s1) / float(max(1, s2 - s1))
-            c = tuple(int(mid1_rgb[k] + (mid2_rgb[k] - mid1_rgb[k]) * t) for k in range(3))
-        else:
-            t = (y - s2) / float(max(1, h - s2))
-            c = tuple(int(mid2_rgb[k] + (bot_rgb[k] - mid2_rgb[k]) * t) for k in range(3))
-        gd.line([(0, y), (w, y)], fill=c + (255,))
-    return grad
-
-
-def _render_fiery_text_line(text, si_font, en_font, palette="gold_fire"):
+def _render_clean_white_outline_line(text, si_font, en_font):
     """
-    Reference-Matched Blocky 3D Extruded Metallic Fiery Sinhala Typography (pure Pillow):
-    - Faux-heavy chunky face stroke so Sinhala letters look thick & poster-grade
-    - 14-step deep 3D metallic bronze/crimson block extrusion
-    - Intense blazing orange-red fire aura + deep diffused contact shadow
-    - Bright molten-gold top specular bevel rim + 4-stop gold -> orange -> crimson face
+    Reference-Matched Pure Bold WHITE Sinhala Typography with Thick Black Outline & Soft Drop Shadow:
+    Matches the clean cinematic horror poster upper lines (e.g. 'මරණය' / 'කලින්ම කියන').
+    """
+    pad = 42
+    tmp_d = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    tw = max(40, _measure_mixed_width(tmp_d, text, si_font, en_font))
+    tb = tmp_d.textbbox((0, 0), text, font=si_font)
+    th = max(54, tb[3] - tb[1] + 28)
+    lw = tw + pad * 2 + 28
+    lh = th + pad * 2 + 28
+
+    # 1. Deep soft black drop shadow
+    shadow_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow_layer)
+    _draw_mixed_line(sd, pad + 6, pad + 10, text, si_font, en_font, fill=(0, 0, 0, 235), stroke_w=16, stroke_fill=(0, 0, 0, 235))
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=9))
+
+    # 2. Crisp thick solid black outer stroke + pure clean white core (faux-heavy stroke_w=2)
+    text_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    td = ImageDraw.Draw(text_layer)
+    _draw_mixed_line(td, pad, pad, text, si_font, en_font, fill=(0, 0, 0, 255), stroke_w=13, stroke_fill=(0, 0, 0, 255))
+    _draw_mixed_line(td, pad, pad, text, si_font, en_font, fill=(255, 255, 255, 255), stroke_w=2, stroke_fill=(255, 255, 255, 255))
+
+    return Image.alpha_composite(shadow_layer, text_layer)
+
+
+def _render_glowing_yellow_line(text, si_font, en_font):
+    """
+    Reference-Matched Vibrant Glowing NEON YELLOW Bottom Impact Sinhala Typography:
+    Matches the glowing yellow punchline word (e.g. 'පිළිමය!') with warm golden outer glow.
     """
     pad = 54
     tmp_d = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     tw = max(40, _measure_mixed_width(tmp_d, text, si_font, en_font))
     tb = tmp_d.textbbox((0, 0), text, font=si_font)
-    th = max(54, tb[3] - tb[1] + 34)
-    lw = tw + pad * 2 + 44
-    lh = th + pad * 2 + 44
+    th = max(60, tb[3] - tb[1] + 32)
+    lw = tw + pad * 2 + 32
+    lh = th + pad * 2 + 32
 
-    if palette == "gold_fire":
-        top_rgb = (255, 248, 138)
-        mid1_rgb = (255, 192, 24)
-        mid2_rgb = (238, 92, 6)
-        bot_rgb = (176, 18, 4)
-        glow_col = (255, 86, 8, 235)
-        extrude_start = (140, 28, 4)
-        extrude_end = (44, 6, 2)
-        outline_col = (52, 8, 2, 255)
-        rim_col = (255, 246, 170, 245)
-    else:
-        top_rgb = (255, 236, 110)
-        mid1_rgb = (255, 162, 16)
-        mid2_rgb = (228, 56, 6)
-        bot_rgb = (152, 10, 4)
-        glow_col = (255, 52, 6, 240)
-        extrude_start = (122, 16, 4)
-        extrude_end = (36, 4, 2)
-        outline_col = (46, 4, 2, 255)
-        rim_col = (255, 238, 160, 240)
-
-    # 1. Wide soft black drop shadow behind the 3D block
+    # 1. Soft dark shadow underneath so yellow glows cleanly against any background
     shadow_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
     sd = ImageDraw.Draw(shadow_layer)
-    _draw_mixed_line(sd, pad + 12, pad + 16, text, si_font, en_font, fill=(0, 0, 0, 240), stroke_w=13, stroke_fill=(0, 0, 0, 240))
-    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=9))
+    _draw_mixed_line(sd, pad + 5, pad + 9, text, si_font, en_font, fill=(0, 0, 0, 225), stroke_w=14, stroke_fill=(0, 0, 0, 225))
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=10))
 
-    # 2. Intense blazing orange-red outer fire aura (2-stage soft + tight glow)
+    # 2. Wide warm golden-yellow outer glow
     glow_wide = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow_wide)
-    _draw_mixed_line(gd, pad + 1, pad + 2, text, si_font, en_font, fill=glow_col, stroke_w=16, stroke_fill=glow_col)
-    glow_wide = glow_wide.filter(ImageFilter.GaussianBlur(radius=16))
+    _draw_mixed_line(gd, pad, pad, text, si_font, en_font, fill=(255, 200, 0, 185), stroke_w=16, stroke_fill=(255, 190, 0, 185))
+    glow_wide = glow_wide.filter(ImageFilter.GaussianBlur(radius=18))
 
+    # 3. Tight neon-yellow inner halo
     glow_tight = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
     gtd = ImageDraw.Draw(glow_tight)
-    _draw_mixed_line(gtd, pad, pad, text, si_font, en_font, fill=(255, 165, 28, 220), stroke_w=9, stroke_fill=(255, 140, 18, 220))
+    _draw_mixed_line(gtd, pad, pad, text, si_font, en_font, fill=(255, 240, 40, 210), stroke_w=8, stroke_fill=(255, 235, 30, 210))
     glow_tight = glow_tight.filter(ImageFilter.GaussianBlur(radius=5))
 
-    # 3. Deep 3D Extruded Block Depth (14 stepped layers straight down-right)
-    extrude_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
-    ed = ImageDraw.Draw(extrude_layer)
-    depth_steps = 14
-    for step in range(depth_steps, 0, -1):
-        ratio = step / float(depth_steps)
-        col = tuple(int(extrude_start[k] + (extrude_end[k] - extrude_start[k]) * ratio) for k in range(3)) + (255,)
-        dx = int(round(step * 0.45))
-        dy = int(round(step * 1.10))
-        _draw_mixed_line(ed, pad + dx, pad + dy, text, si_font, en_font, fill=col, stroke_w=8, stroke_fill=col)
-
-    # 4. Crisp dark metallic bevel outline + bright molten-gold top edge rim
-    stroke_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
-    std = ImageDraw.Draw(stroke_layer)
-    _draw_mixed_line(std, pad, pad, text, si_font, en_font, fill=outline_col, stroke_w=8, stroke_fill=outline_col)
-    _draw_mixed_line(std, pad, pad - 2, text, si_font, en_font, fill=rim_col, stroke_w=4, stroke_fill=rim_col)
-
-    # 5. Chunky 4-stop metallic fiery gradient face (stroke_w=3 thickens glyphs for blocky look)
-    mask = Image.new("L", (lw, lh), 0)
-    md = ImageDraw.Draw(mask)
-    _draw_mixed_line(md, pad, pad, text, si_font, en_font, fill=255, stroke_w=3, stroke_fill=255)
-    grad = _make_metallic_fire_gradient(lw, lh, top_rgb, mid1_rgb, mid2_rgb, bot_rgb)
-    fill_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
-    fill_layer.paste(grad, (0, 0), mask)
+    # 4. Subtle dark-olive edge + blazing pure neon-yellow face
+    face_layer = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    fd = ImageDraw.Draw(face_layer)
+    _draw_mixed_line(fd, pad, pad, text, si_font, en_font, fill=(45, 34, 0, 255), stroke_w=6, stroke_fill=(45, 34, 0, 255))
+    _draw_mixed_line(fd, pad, pad, text, si_font, en_font, fill=(255, 242, 0, 255), stroke_w=3, stroke_fill=(255, 235, 0, 255))
 
     out = Image.alpha_composite(shadow_layer, glow_wide)
     out = Image.alpha_composite(out, glow_tight)
-    out = Image.alpha_composite(out, extrude_layer)
-    out = Image.alpha_composite(out, stroke_layer)
-    out = Image.alpha_composite(out, fill_layer)
+    out = Image.alpha_composite(out, face_layer)
     return out
-
-
-def _add_fiery_sparks(canvas, x0, y0, x1, y1, seed_str="horror"):
-    """Scatter rising subtle flame wisps and glowing golden-orange ember sparks around the 3D headline."""
-    import random
-    rng = random.Random(hash(seed_str) & 0xFFFFFFFF)
-    wisp_layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    sparks_glow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    sparks_core = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    wd = ImageDraw.Draw(wisp_layer)
-    gd = ImageDraw.Draw(sparks_glow)
-    cd = ImageDraw.Draw(sparks_core)
-
-    # Soft rising fiery smoke/flame wisps around top & sides of headline
-    for _ in range(14):
-        wx = rng.randint(max(15, x0), min(canvas.width - 15, x1))
-        wy = rng.randint(max(15, y0 - 25), min(canvas.height - 15, y1))
-        rx = rng.randint(16, 42)
-        ry = rng.randint(24, 60)
-        wd.ellipse([wx - rx, wy - ry, wx + rx, wy + ry], fill=(255, 88, 12, rng.randint(24, 52)))
-    wisp_layer = wisp_layer.filter(ImageFilter.GaussianBlur(radius=22))
-
-    # Crisp floating glowing ember streaks & dots
-    for _ in range(52):
-        sx = rng.randint(max(10, x0 - 15), min(canvas.width - 10, x1 + 25))
-        sy = rng.randint(max(10, y0 - 25), min(canvas.height - 10, y1 + 15))
-        if rng.random() < 0.45:
-            r = rng.choice([2, 3])
-            gd.ellipse([sx - r - 3, sy - r - 3, sx + r + 3, sy + r + 3], fill=(255, 95, 10, 210))
-            cd.ellipse([sx - r, sy - r, sx + r, sy + r], fill=(255, 240, 155, 250))
-        else:
-            length = rng.uniform(5.0, 16.0)
-            angle = rng.uniform(-1.35, -0.35)
-            ex = sx + math.cos(angle) * length
-            ey = sy + math.sin(angle) * length
-            w_core = rng.choice([2, 2, 3])
-            gd.line([(sx, sy), (ex, ey)], fill=(255, 95, 10, 215), width=w_core + 4)
-            cd.line([(sx, sy), (ex, ey)], fill=(255, 242, 160, 250), width=w_core)
-
-    sparks_glow = sparks_glow.filter(ImageFilter.GaussianBlur(radius=4))
-    out = Image.alpha_composite(canvas, wisp_layer)
-    out = Image.alpha_composite(out, sparks_glow)
-    out = Image.alpha_composite(out, sparks_core)
-    return out
-
-
-def _render_caution_tape_banner(tape_text, si_path, en_path, tape_w=740, tape_h=102):
-    """
-    Reference-Matched Weathered Yellow-and-Black Hazard Caution Tape Banner:
-    - Clean diagonal black hazard stripes strictly along the TOP & BOTTOM 15px borders
-    - Wide spotless distressed yellow center band for huge ultra-bold pitch-black Sinhala text
-    - Subtle weathered grunge scuffs & jagged torn right edge
-    """
-    import random
-    rng = random.Random(hash(tape_text) & 0xFFFFFFFF)
-    strip = Image.new("RGBA", (tape_w, tape_h), (0, 0, 0, 0))
-    td = ImageDraw.Draw(strip)
-
-    # Rich hazard yellow base with subtle worn shading
-    for y in range(tape_h):
-        ratio = y / float(max(1, tape_h - 1))
-        r = int(246 - 24 * ratio)
-        g = int(206 - 30 * ratio)
-        b = int(20 - 8 * ratio)
-        td.line([(0, y), (tape_w, y)], fill=(r, g, b, 255))
-
-    # Diagonal black hazard stripes ONLY along top & bottom borders (matching reference thumbnails!)
-    border_h = 16
-    stripe_w = 22
-    for x in range(-tape_h, tape_w + tape_h, stripe_w * 2):
-        td.polygon(
-            [(x, 0), (x + stripe_w, 0), (x + stripe_w - border_h, border_h), (x - border_h, border_h)],
-            fill=(12, 12, 14, 255),
-        )
-        td.polygon(
-            [(x, tape_h - border_h), (x + stripe_w, tape_h - border_h), (x + stripe_w - border_h, tape_h), (x - border_h, tape_h)],
-            fill=(12, 12, 14, 255),
-        )
-
-    # Subtle distressed grunge scuffs & hairline crease marks along edges
-    for _ in range(42):
-        gx = rng.randint(10, tape_w - 18)
-        gy = rng.choice([rng.randint(14, 24), rng.randint(tape_h - 24, tape_h - 14)])
-        gr = rng.randint(2, 7)
-        td.ellipse([gx - gr, gy - 2, gx + gr, gy + 2], fill=(42, 32, 10, rng.randint(20, 48)))
-    for _ in range(8):
-        cx = rng.randint(20, tape_w - 40)
-        td.line([(cx, 0), (cx + rng.randint(-12, 12), tape_h)], fill=(30, 24, 8, 28), width=1)
-
-    # Auto-fit HUGE bold black Sinhala text cleanly across the center yellow band
-    left_safe = 56
-    right_safe = tape_w - 64
-    max_tw = max(280, right_safe - left_safe)
-    best_si = best_en = ImageFont.load_default()
-    for sz in range(52, 26, -2):
-        try:
-            sf = ImageFont.truetype(si_path, sz)
-            ef = ImageFont.truetype(en_path, max(22, sz - 2))
-        except Exception:
-            break
-        if _measure_mixed_width(td, tape_text, sf, ef) <= max_tw:
-            best_si, best_en = sf, ef
-            break
-
-    tw = _measure_mixed_width(td, tape_text, best_si, best_en)
-    tb = td.textbbox((0, 0), tape_text, font=best_si)
-    th = tb[3] - tb[1]
-    tx = left_safe + (max_tw - tw) // 2
-    ty = (tape_h - th) // 2 - tb[1] - 2
-    _draw_mixed_line(
-        td, tx, ty, tape_text, best_si, best_en,
-        fill=(8, 8, 10, 255), stroke_w=2, stroke_fill=(8, 8, 10, 255),
-    )
-
-    # Torn jagged right edge mask for authentic weathered hazard tape look
-    tear_mask = Image.new("L", (tape_w, tape_h), 255)
-    tmd = ImageDraw.Draw(tear_mask)
-    tear_pts = [(tape_w, 0)]
-    for y in range(0, tape_h + 1, 7):
-        tear_pts.append((tape_w - rng.randint(2, 16), min(tape_h, y)))
-    tear_pts.append((tape_w, tape_h))
-    tmd.polygon(tear_pts, fill=0)
-    orig_alpha = strip.getchannel("A")
-    combined_alpha = Image.composite(orig_alpha, Image.new("L", (tape_w, tape_h), 0), tear_mask)
-    strip.putalpha(combined_alpha)
-
-    # Soft drop shadow around the tape before rotating
-    pad = 24
-    canvas = Image.new("RGBA", (tape_w + pad * 2, tape_h + pad * 2), (0, 0, 0, 0))
-    sh = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    ImageDraw.Draw(sh).rectangle([pad + 4, pad + 10, pad + tape_w - 6, pad + tape_h + 10], fill=(0, 0, 0, 215))
-    sh = sh.filter(ImageFilter.GaussianBlur(radius=8))
-    canvas = Image.alpha_composite(canvas, sh)
-    canvas.paste(strip, (pad, pad), strip)
-    return canvas
 
 
 def make_thumb(video, thumb_path, title="භයානක අභිරහස් කතාව", orig_title=None, thumb_hook=None, story_context=""):
     """
-    Generate a Reference-Matched 1280x720 Dark Graphic-Novel Sinhala Horror Thumbnail:
+    Generate a Reference-Matched 1280x720 Photorealistic Cinematic Dark Horror Sinhala Thumbnail:
     1. Primary (THUMB_ENGINE="auto" or "gemini"): Native Gemini Image API generates the complete
-       graphic-novel scene + 3D fiery Sinhala headline + weathered diagonal caution tape in one shot.
-    2. Fallback (or THUMB_ENGINE="pillow"): Cloudflare FLUX graphic-novel art + upgraded Pillow
-       compositor (horizontal 0-deg massive 3D fiery Sinhala title + flame wisps/sparks + +7-deg caution tape).
+       photorealistic horror movie still (crimson-red & cyan-teal dual lighting) + clean stacked
+       White/Yellow Sinhala typography in one shot — ZERO cartoon outlines, ZERO SCP stamps.
+    2. Fallback (or THUMB_ENGINE="pillow"): Cloudflare FLUX photorealistic horror artwork (or video frame)
+       + upgraded Pillow compositor with clean bold White+Black-Outline upper lines & Glowing Neon-Yellow impact line.
     """
     w, h = 1280, 720
     raw_bg = thumb_path + "_raw_bg.jpg"
 
     raw_hook_str = (thumb_hook or title or "").strip()
     if "||" in raw_hook_str:
-        main_part, tape_part = raw_hook_str.split("||", 1)
+        top_part, accent_part = raw_hook_str.split("||", 1)
     else:
-        main_part, tape_part = raw_hook_str.split("|")[0], "අභිරහස් බිහිසුණු රහස!"
+        clean_words = _strip_scp_words(_clean_thumb_caption(raw_hook_str.split("|")[0])).split()
+        if len(clean_words) >= 3:
+            top_part = " ".join(clean_words[:-1])
+            accent_part = clean_words[-1].rstrip("!.") + "!"
+        else:
+            top_part, accent_part = raw_hook_str.split("|")[0], "භයානක අභිරහස!"
 
-    main_si = _strip_scp_words(_clean_thumb_caption(re.sub(r"#\S+", "", main_part)))
-    tape_si = _strip_scp_words(_clean_thumb_caption(re.sub(r"#\S+", "", tape_part)))
-    if not main_si:
-        main_si = "මාරාන්තික අභිරහස් රහස!"
-    if not tape_si:
-        tape_si = "ඇසින් දුටු බිහිසුණු සත්‍යය!"
+    top_si = _strip_scp_words(_clean_thumb_caption(re.sub(r"#\S+", "", top_part)))
+    accent_si = _strip_scp_words(_clean_thumb_caption(re.sub(r"#\S+", "", accent_part)))
+    if not top_si:
+        top_si = "මරණය කලින්ම කියන"
+    if not accent_si:
+        accent_si = "භයානක අභිරහස!"
+    if not accent_si.endswith("!"):
+        accent_si += "!"
 
-    # 1. Try Native Gemini Image Generation first for exact reference-thumbnail quality!
+    # 1. Try Native Gemini Image Generation first for exact photorealistic reference quality!
     if THUMB_ENGINE in ("auto", "gemini") and GEMINI_API_KEYS:
         if generate_gemini_reference_thumbnail(
             orig_title or title,
             thumb_path,
-            main_si=main_si,
-            tape_si=tape_si,
+            top_si=top_si,
+            accent_si=accent_si,
             story_context=story_context,
         ):
             return
 
-    # 2. Fallback: Cloudflare FLUX dark graphic-novel art (or video frame) + upgraded Pillow 3D compositor
+    # 2. Fallback: Cloudflare FLUX photorealistic horror art (or video frame) + clean Pillow compositor
     got_cf_bg = generate_cf_horror_bg(
         orig_title or title,
         raw_bg,
         story_context=story_context,
-        thumb_hook=f"{main_si} - {tape_si}",
+        thumb_hook=f"{top_si} {accent_si}",
     )
 
     if not got_cf_bg:
@@ -3341,14 +3188,14 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
             [
                 "ffmpeg", "-y", "-ss", f"{t1:.2f}", "-i", video,
                 "-frames:v", "1", "-update", "1",
-                "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},eq=contrast=1.20:saturation=1.18:brightness=0.02",
+                "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},eq=contrast=1.22:saturation=1.12:brightness=-0.02",
                 "-q:v", "2", raw_bg,
             ],
             timeout=120,
         )
 
     try:
-        # 1. Full-bleed crisp high-contrast dark graphic-novel artwork across 1280x720
+        # 1. Full-bleed crisp photorealistic dark horror artwork across 1280x720
         art_im = Image.open(raw_bg).convert("RGB")
         scale = max(w / art_im.width, h / art_im.height)
         nw, nh = int(round(art_im.width * scale)), int(round(art_im.height * scale))
@@ -3356,20 +3203,26 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         left = (nw - w) // 2
         top = (nh - h) // 2
         art_im = art_im.crop((left, top, left + w, top + h))
-        art_im = ImageEnhance.Contrast(art_im).enhance(1.18)
-        art_im = ImageEnhance.Color(art_im).enhance(1.15)
-        art_im = ImageEnhance.Sharpness(art_im).enhance(1.28)
+        art_im = ImageEnhance.Contrast(art_im).enhance(1.16)
+        art_im = ImageEnhance.Color(art_im).enhance(1.10)
+        art_im = ImageEnhance.Sharpness(art_im).enhance(1.25)
         canvas = art_im.convert("RGBA")
 
-        # 2. Deep dark left-side atmospheric scrim so 3D fiery headline & hazard tape pop cleanly
+        # 2. Deep dark left-side atmospheric scrim + subtle cinematic crimson center-left glow
         scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         sd = ImageDraw.Draw(scrim)
         grad_end = int(w * 0.54)
         for x in range(grad_end):
             ratio = 1.0 - (x / float(grad_end))
-            alpha = int(232 * (ratio ** 1.25))
-            sd.line([(x, 0), (x, h)], fill=(4, 6, 10, alpha))
+            alpha = int(224 * (ratio ** 1.25))
+            sd.line([(x, 0), (x, h)], fill=(4, 5, 8, alpha))
         canvas = Image.alpha_composite(canvas, scrim)
+
+        red_glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        rgd = ImageDraw.Draw(red_glow)
+        rgd.ellipse([int(w * 0.30), int(h * 0.05), int(w * 0.66), int(h * 0.72)], fill=(195, 18, 18, 42))
+        red_glow = red_glow.filter(ImageFilter.GaussianBlur(radius=65))
+        canvas = Image.alpha_composite(canvas, red_glow)
 
         sinhala_fonts = [
             "/usr/share/fonts/truetype/noto/NotoSansSinhala-Bold.ttf",
@@ -3384,60 +3237,61 @@ def make_thumb(video, thumb_path, title="භයානක අභිරහස් �
         si_path = next((p for p in sinhala_fonts if os.path.exists(p)), FONT_PATH)
         en_path = next((p for p in en_candidates if os.path.exists(p)), FONT_PATH)
 
-        # 3. Fit main_si into 2 HUGE chunky HORIZONTAL (0 deg) lines filling the left 46%
+        # 3. Fit top_si into 1-2 HUGE clean horizontal WHITE lines on the left 46%
         tmp_d = ImageDraw.Draw(canvas)
-        max_head_w = 580
-        best_lines = [main_si]
+        max_head_w = 570
+        top_lines = [top_si]
         best_si_f = best_en_f = ImageFont.load_default()
-        best_sz = 96
-        for sz in range(148, 62, -4):
+        best_sz = 92
+        for sz in range(132, 60, -4):
             try:
                 sf = ImageFont.truetype(si_path, sz)
                 ef = ImageFont.truetype(en_path, max(42, sz - 4))
             except Exception:
                 break
-            pair = _split_balanced_two_lines(tmp_d, main_si, sf, ef)
+            pair = _split_balanced_two_lines(tmp_d, top_si, sf, ef) if len(top_si.split()) >= 2 else [top_si]
             if all(_measure_mixed_width(tmp_d, ln, sf, ef) <= max_head_w for ln in pair):
-                best_lines, best_si_f, best_en_f, best_sz = pair, sf, ef, sz
+                top_lines, best_si_f, best_en_f, best_sz = pair, sf, ef, sz
                 break
 
-        # Render chunky 3D extruded metallic fiery lines (straight horizontal 0 deg, matching reference!)
-        line_imgs = []
-        for idx_ln, ln in enumerate(best_lines):
-            pal = "gold_fire" if (idx_ln == 0 and len(best_lines) > 1) else "molten_crimson"
-            line_imgs.append(_render_fiery_text_line(ln, best_si_f, best_en_f, palette=pal))
+        # 4. Fit accent_si into 1 HUGE glowing NEON YELLOW impact line right underneath
+        acc_si_f = best_si_f
+        acc_en_f = best_en_f
+        acc_sz = min(148, best_sz + 24)
+        for sz in range(acc_sz, 64, -4):
+            try:
+                sf = ImageFont.truetype(si_path, sz)
+                ef = ImageFont.truetype(en_path, max(44, sz - 4))
+            except Exception:
+                break
+            if _measure_mixed_width(tmp_d, accent_si, sf, ef) <= max_head_w:
+                acc_si_f, acc_en_f, acc_sz = sf, ef, sz
+                break
 
-        plate_w = max(im.width for im in line_imgs) + 20
-        step_y = int(best_sz * 1.12)
-        plate_h = step_y * (len(line_imgs) - 1) + line_imgs[-1].height + 16
-        plate = Image.new("RGBA", (plate_w, plate_h), (0, 0, 0, 0))
+        line_imgs = [_render_clean_white_outline_line(ln, best_si_f, best_en_f) for ln in top_lines]
+        accent_img = _render_glowing_yellow_line(accent_si, acc_si_f, acc_en_f)
+        all_imgs = line_imgs + [accent_img]
+
+        plate_w = max(im.width for im in all_imgs) + 20
+        step_top = int(best_sz * 1.18)
+        y_offsets = []
         cur_y = 0
-        for im_ln in line_imgs:
+        for idx_i, im_ln in enumerate(line_imgs):
+            y_offsets.append(cur_y)
+            cur_y += step_top
+        # Slight extra breathing room before the glowing yellow impact line
+        y_offsets.append(cur_y + 4)
+        plate_h = y_offsets[-1] + accent_img.height + 12
+
+        plate = Image.new("RGBA", (plate_w, plate_h), (0, 0, 0, 0))
+        for im_ln, oy in zip(all_imgs, y_offsets):
             lx = (plate_w - im_ln.width) // 2
-            plate.alpha_composite(im_ln, (lx, cur_y))
-            cur_y += step_y
+            plate.alpha_composite(im_ln, (lx, oy))
 
-        # Place horizontally centered in the left 48% negative space
-        head_x = max(12, (int(w * 0.48) - plate_w) // 2)
-        head_y = max(36, 108 - (plate_h - 320) // 4)
+        # Vertically and horizontally center the clean text stack in the left 48% negative space
+        head_x = max(14, (int(w * 0.48) - plate_w) // 2)
+        head_y = max(36, (h - plate_h) // 2)
         canvas.alpha_composite(plate, (head_x, head_y))
-
-        # Add rising fiery smoke wisps & glowing floating ember sparks around the 3D headline
-        canvas = _add_fiery_sparks(
-            canvas,
-            head_x + 20,
-            head_y + 20,
-            head_x + plate_w - 20,
-            head_y + plate_h - 15,
-            seed_str=main_si,
-        )
-
-        # 4. Weathered Diagonal Yellow/Black Hazard Caution Tape Ribbon (+7 deg upward-right) underneath
-        tape_banner = _render_caution_tape_banner(tape_si, si_path, en_path, tape_w=700, tape_h=98)
-        tilted_tape = tape_banner.rotate(7.2, resample=Image.BICUBIC, expand=True)
-        tape_x = -32
-        tape_y = min(h - tilted_tape.height + 14, max(440, head_y + plate_h - 48))
-        canvas.alpha_composite(tilted_tape, (tape_x, tape_y))
 
         canvas.convert("RGB").save(thumb_path, "JPEG", quality=95)
     finally:
@@ -3835,7 +3689,7 @@ def run_self_test(output_video_path="test_output.mp4"):
             src,
             output_video_path,
             wd,
-            title="SCP-096 Gemini TTS Test",
+            title="Horror Mystery Gemini TTS Test",
             enable_review=False,
         )
         dur = media_duration(output_video_path)
