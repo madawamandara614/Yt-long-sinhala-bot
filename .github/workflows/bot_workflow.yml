@@ -1,9 +1,10 @@
-name: Dr Bob Sinhala Horror Bot (Telegram + YouTube)
+name: Dr Bob Sinhala Horror Bot (Every 3 Days - 6:30 PM SLT)
 
 on:
   schedule:
-    # Runs once daily at 10:30 UTC (4:00 PM Sri Lanka Time) so it's reviewed & ready for 6:00 PM publish
-    - cron: "30 10 * * *"
+    # Checks daily at 11:00 UTC (4:30 PM Sri Lanka Time); bot.py enforces exact 3-day interval via last_post.txt
+    # and auto-schedules the finished video on YouTube for 6:30 PM Sri Lanka Time (18:30 SLT).
+    - cron: "0 11 * * *"
   workflow_dispatch:
     inputs:
       custom_video_url:
@@ -14,6 +15,10 @@ on:
         description: "Video layout: landscape (16:9) or vertical (9:16)"
         required: false
         default: "landscape"
+      force_run:
+        description: "Run immediately even if 3 days have not passed (true/false)"
+        required: false
+        default: "true"
 
 permissions:
   contents: write
@@ -32,10 +37,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install system dependencies (FFmpeg + Sinhala Noto Fonts)
+      - name: Install system dependencies (FFmpeg + Sinhala Noto Fonts + RAQM)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-noto-core
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core libfribidi0 libharfbuzz0b
 
       - name: Install Python dependencies
         run: |
@@ -44,6 +49,10 @@ jobs:
 
       - name: Run Sinhala Horror Bot
         env:
+          # Exact 3-Day Auto-Posting Schedule (Manual runs bypass the 3-day wait when force_run=true)
+          POST_INTERVAL_DAYS: "3"
+          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && (github.event.inputs.force_run || 'true') || 'false' }}
+
           # Target YouTube Channel (Popular videos strictly under 30 min)
           YOUTUBE_CHANNEL_URL: "https://www.youtube.com/@Dr_Bob"
           CUSTOM_VIDEO_URL: ${{ github.event.inputs.custom_video_url || '' }}
@@ -63,16 +72,17 @@ jobs:
           BGM_VOLUME: "0.26"
           BGM_DUCKING: "true"
 
-          # Telegram Interactive Script Review (20 min auto-proceed) & Pre-Upload Approval
-          TELEGRAM_SCRIPT_REVIEW: "true"
+          # Fully Automatic Mode (Zero manual /ok blocking; finished video + thumbnail still sent to Telegram)
+          TELEGRAM_SCRIPT_REVIEW: "false"
           TELEGRAM_REVIEW_TIMEOUT_SEC: "1200"
           TELEGRAM_REVIEW_ON_TIMEOUT: "proceed"
-          TELEGRAM_UPLOAD_APPROVAL: "true"
+          TELEGRAM_UPLOAD_APPROVAL: "false"
           TELEGRAM_UPLOAD_TIMEOUT_SEC: "1200"
+          TELEGRAM_UPLOAD_ON_TIMEOUT: "proceed"
 
-          # PublishQ Auto-Schedule to YouTube (6:00 PM Sri Lanka Time)
+          # PublishQ Auto-Schedule to YouTube (6:30 PM Sri Lanka Time)
           PUBLISHQ_API_KEY: ${{ secrets.PUBLISHQ_API_KEY }}
-          PUBLISHQ_SCHEDULE_TIME: "18:00"
+          PUBLISHQ_SCHEDULE_TIME: "18:30"
           PUBLISHQ_TZ_OFFSET: "5.5"
 
           # YouTube Metadata Settings
@@ -103,12 +113,18 @@ jobs:
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
         run: python -u bot.py
 
-      - name: Commit updated done.txt
+      - name: Commit updated done.txt and last_post.txt
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          if [ -f done.txt ] && [ -n "$(git status --porcelain done.txt)" ]; then
-            git add done.txt
-            git commit -m "Update processed videos list [skip ci]"
+          CHANGED=0
+          for f in done.txt last_post.txt; do
+            if [ -f "$f" ] && [ -n "$(git status --porcelain "$f")" ]; then
+              git add "$f"
+              CHANGED=1
+            fi
+          done
+          if [ "$CHANGED" -eq 1 ]; then
+            git commit -m "Update processed videos and 3-day schedule state [skip ci]"
             git push
           fi
