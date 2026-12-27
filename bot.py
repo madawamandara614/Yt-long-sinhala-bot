@@ -89,7 +89,11 @@ YOUTUBE_CHANNEL_URL = os.getenv("YOUTUBE_CHANNEL_URL", "https://www.youtube.com/
 CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
 CUSTOM_VIDEO_URL = os.getenv("CUSTOM_VIDEO_URL", "").strip()
 MIN_VIDEO_DURATION = int(os.getenv("MIN_VIDEO_DURATION", "120"))   # Skip Shorts (< 2 min)
-MAX_VIDEO_DURATION = int(os.getenv("MAX_VIDEO_DURATION", "1800"))  # Strictly under 30 min (< 1800s)
+MAX_VIDEO_DURATION = int(os.getenv("MAX_VIDEO_DURATION", "900"))   # Strictly under 15 min (< 900s)
+
+# TikTok 9:16 Vertical Companion Video Settings (Sent to Telegram alongside YouTube video)
+ENABLE_TIKTOK_VERSION = os.getenv("ENABLE_TIKTOK_VERSION", "true").lower() == "true"
+TIKTOK_MAX_DURATION = int(os.getenv("TIKTOK_MAX_DURATION", "0"))   # 0 = full video, or set e.g. 180 / 600 sec cap
 CHANNEL_SCAN_LIMIT = int(os.getenv("CHANNEL_SCAN_LIMIT", "200"))
 
 # Time-Frame Splitting & Natural Speed-Sync Settings (<= 15 frames, 0.80x - 2.00x)
@@ -3541,6 +3545,201 @@ def upload_to_telegram(video_path, thumb_path, yt_title, yt_desc, vid):
     return False
 
 
+def _make_tiktok_overlay(path, top_si, accent_si, scp_badge="", w=720, h=1280):
+    """
+    Create a clean 720x1280 transparent PNG overlay for the TikTok 9:16 vertical video:
+    - Places the tilted red SCP-XXX stamp (if any) + bold White/Yellow Sinhala hook cleanly
+      in the upper dark band above the centered 16:9 video (safe from TikTok's top/right/bottom UI).
+    """
+    canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    si_path = _ensure_sinhala_font()
+    en_path = _ensure_english_bold_font(si_path)
+    tmp_d = ImageDraw.Draw(canvas)
+    max_w = int(w * 0.84)
+
+    top_lines = [top_si] if top_si else []
+    best_sz = 40
+    best_si_f = _load_ttf(si_path, best_sz)
+    best_en_f = _load_ttf(en_path, max(28, best_sz - 4))
+    if top_si:
+        for sz in range(66, 30, -2):
+            sf = _load_ttf(si_path, sz)
+            ef = _load_ttf(en_path, max(26, sz - 4))
+            pair = _split_balanced_two_lines(tmp_d, top_si, sf, ef) if len(top_si.split()) >= 2 else [top_si]
+            if all(_measure_mixed_width(tmp_d, ln, sf, ef) <= max_w for ln in pair):
+                top_lines, best_si_f, best_en_f, best_sz = pair, sf, ef, sz
+                break
+
+    acc_sz = 42
+    acc_si_f = _load_ttf(si_path, acc_sz)
+    acc_en_f = _load_ttf(en_path, max(28, acc_sz - 4))
+    if accent_si:
+        for sz in range(min(78, best_sz + 14), 30, -2):
+            sf = _load_ttf(si_path, sz)
+            ef = _load_ttf(en_path, max(26, sz - 4))
+            if _measure_mixed_width(tmp_d, accent_si, sf, ef) <= max_w:
+                acc_si_f, acc_en_f, acc_sz = sf, ef, sz
+                break
+
+    stamp_img = _render_scp_red_stamp(scp_badge, en_path) if scp_badge else None
+    if stamp_img and stamp_img.width > 240:
+        r = 240.0 / float(stamp_img.width)
+        stamp_img = stamp_img.resize((240, max(40, int(round(stamp_img.height * r)))), Image.LANCZOS)
+
+    line_imgs = [_render_clean_white_outline_line(ln, best_si_f, best_en_f) for ln in top_lines]
+    accent_img = _render_glowing_yellow_line(accent_si, acc_si_f, acc_en_f) if accent_si else None
+    all_imgs = ([stamp_img] if stamp_img else []) + line_imgs + ([accent_img] if accent_img else [])
+
+    if all_imgs:
+        plate_w = max(im.width for im in all_imgs) + 12
+        step_top = int(best_sz * 1.16)
+        y_offsets = []
+        cur_y = 0
+        if stamp_img:
+            y_offsets.append(cur_y)
+            cur_y += max(44, stamp_img.height - 34)
+        for _ in line_imgs:
+            y_offsets.append(cur_y)
+            cur_y += step_top
+        if accent_img:
+            y_offsets.append(cur_y + 2)
+            plate_h = y_offsets[-1] + accent_img.height + 8
+        else:
+            plate_h = cur_y + 60
+
+        plate = Image.new("RGBA", (plate_w, plate_h), (0, 0, 0, 0))
+        for im_ln, oy in zip(all_imgs, y_offsets):
+            lx = (plate_w - im_ln.width) // 2
+            plate.alpha_composite(im_ln, (lx, oy))
+
+        # Fit cleanly inside the upper dark band (y = 110 .. 410, above the centered 16:9 video at y=437..842)
+        max_pw, max_ph = int(w * 0.90), 295
+        if plate.width > max_pw or plate.height > max_ph:
+            shrink = min(max_pw / float(plate.width), max_ph / float(plate.height))
+            plate = plate.resize(
+                (max(100, int(round(plate.width * shrink))), max(80, int(round(plate.height * shrink)))),
+                Image.LANCZOS,
+            )
+        px = (w - plate.width) // 2
+        py = 115 + max(0, (295 - plate.height) // 2)
+        canvas.alpha_composite(plate, (px, py))
+
+    canvas.save(path)
+
+
+def make_tiktok_video(src_mp4, out_tiktok_mp4, wd, orig_title="", yt_title="", thumb_hook=""):
+    """
+    Convert the finished 16:9 YouTube video into a ready-to-upload 9:16 TikTok vertical video (720x1280)
+    with dark blurred background, crisp centered main video, bold Sinhala top hook banner, and synced audio.
+    """
+    print("Rendering 9:16 TikTok vertical video (720x1280)...")
+    w, h = 720, 1280
+    scp_badge = _extract_scp_badge_text(orig_title or "", yt_title or "")
+    raw_hook_str = (thumb_hook or yt_title or "").strip()
+    if "||" in raw_hook_str:
+        top_part, accent_part = raw_hook_str.split("||", 1)
+    else:
+        words = _strip_scp_words(_clean_thumb_caption(raw_hook_str.split("|")[0])).split()
+        top_part = " ".join(words[:-1]) if len(words) >= 3 else raw_hook_str.split("|")[0]
+        accent_part = (words[-1].rstrip("!.") + "!") if len(words) >= 3 else "භයානක අභිරහස!"
+
+    top_si = _strip_scp_words(_clean_thumb_caption(re.sub(r"#\S+", "", top_part)))
+    accent_si = _strip_scp_words(_clean_thumb_caption(re.sub(r"#\S+", "", accent_part)))
+    if accent_si and not accent_si.endswith("!"):
+        accent_si += "!"
+
+    ov_path = os.path.join(wd, "tiktok_overlay.png")
+    _make_tiktok_overlay(ov_path, top_si, accent_si, scp_badge=scp_badge, w=w, h=h)
+
+    fc = (
+        f"[0:v]split=2[vbg][vfg];"
+        f"[vbg]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+        f"boxblur=25:25,eq=brightness=-0.22:contrast=1.12[bg];"
+        f"[vfg]scale={w}:-2:force_original_aspect_ratio=decrease[fg];"
+        f"[bg][fg]overlay=(W-w)/2:(H-h)/2[vmid];"
+        f"[vmid][1:v]overlay=0:0,format=yuv420p[vout]"
+    )
+    fc_f = os.path.join(wd, "tiktok_vertical.filter")
+    with open(fc_f, "w", encoding="utf-8") as f:
+        f.write(fc)
+
+    cmd = ["ffmpeg", "-y", "-i", src_mp4, "-i", ov_path, "-filter_complex_script", fc_f, "-map", "[vout]", "-map", "0:a:0"]
+    if TIKTOK_MAX_DURATION > 0:
+        cmd += ["-t", str(TIKTOK_MAX_DURATION)]
+    cmd += [
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-r", "30",
+        "-c:a", "copy", "-shortest", "-movflags", "+faststart",
+        out_tiktok_mp4,
+    ]
+    run(cmd, timeout=900)
+    if not os.path.exists(out_tiktok_mp4) or os.path.getsize(out_tiktok_mp4) < 20000:
+        raise Exception("TikTok vertical video was not created correctly.")
+    print(f"TikTok 9:16 video ready ({media_duration(out_tiktok_mp4):.1f}s, 720x1280)!")
+    return out_tiktok_mp4
+
+
+def upload_tiktok_to_telegram(tiktok_path, thumb_path, yt_title, vid):
+    if not TELEGRAM_CHAT_ID or not os.path.exists(tiktok_path):
+        return False
+
+    tt_caption = (
+        f"📱 TikTok 9:16 Video Ready!\n\n"
+        f"{yt_title}\n\n"
+        f"#DarkFilesLK #SinhalaHorror #SinhalaMystery #TikTokLK #SriLanka #HorrorStory\n"
+        f"Source ID: {vid}"
+    )
+
+    if HAS_TELETHON and TELEGRAM_API_ID and TELEGRAM_API_HASH and (TELEGRAM_BOT_TOKEN or TELEGRAM_SESSION_STRING):
+        print("Uploading 9:16 TikTok video to Telegram via Telethon MTProto...")
+        target = _resolve_telegram_target(TELEGRAM_CHAT_ID)
+        dur = int(media_duration(tiktok_path))
+
+        async def _send_tt():
+            if TELEGRAM_SESSION_STRING:
+                client = TelegramClient(
+                    StringSession(TELEGRAM_SESSION_STRING), TELEGRAM_API_ID, TELEGRAM_API_HASH
+                )
+                await client.start()
+            else:
+                client = TelegramClient(
+                    tempfile.mktemp(prefix="tg_tt_"), TELEGRAM_API_ID, TELEGRAM_API_HASH
+                )
+                await client.start(bot_token=TELEGRAM_BOT_TOKEN)
+            try:
+                from telethon.tl.types import DocumentAttributeVideo
+                await client.send_file(
+                    target,
+                    file=tiktok_path,
+                    thumb=thumb_path if (thumb_path and os.path.exists(thumb_path)) else None,
+                    caption=tt_caption[:1024],
+                    supports_streaming=True,
+                    attributes=[
+                        DocumentAttributeVideo(duration=dur, w=720, h=1280, supports_streaming=True)
+                    ],
+                )
+            finally:
+                await client.disconnect()
+
+        asyncio.run(_send_tt())
+        print("TikTok 9:16 video sent to Telegram!")
+        return True
+
+    if TELEGRAM_BOT_TOKEN:
+        size_mb = os.path.getsize(tiktok_path) / (1024 * 1024)
+        if size_mb <= 49.5:
+            with open(tiktok_path, "rb") as vf:
+                r = requests.post(
+                    f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendVideo",
+                    data={"chat_id": TELEGRAM_CHAT_ID, "caption": tt_caption[:1024], "supports_streaming": "true"},
+                    files={"video": vf},
+                    timeout=600,
+                )
+            r.raise_for_status()
+            print("TikTok 9:16 video sent via Telegram Bot API!")
+            return True
+    return False
+
+
 # ==================================================================
 # Publisher 2: YouTube Data API v3 (Direct Long Video Upload)
 # ==================================================================
@@ -3798,9 +3997,29 @@ def process(vid, skip_upload=False, enable_review=True):
             thumb_hook=thumb_hook,
             story_context=story_context,
         )
+
+        # Build companion 9:16 TikTok vertical video from the finished YouTube video
+        tiktok_out = None
+        if ENABLE_TIKTOK_VERSION:
+            try:
+                tiktok_path = os.path.join(wd, "tiktok_out.mp4")
+                tiktok_out = make_tiktok_video(
+                    out,
+                    tiktok_path,
+                    wd,
+                    orig_title=orig_title,
+                    yt_title=yt_title,
+                    thumb_hook=thumb_hook,
+                )
+            except Exception as tte:
+                print(f"TikTok 9:16 render warning (YouTube pipeline unaffected): {str(tte)[:160]}")
+                tiktok_out = None
+
         if skip_upload:
             local_out = f"output_{vid}.mp4"
             shutil.copy2(out, local_out)
+            if tiktok_out and os.path.exists(tiktok_out):
+                shutil.copy2(tiktok_out, f"tiktok_{vid}.mp4")
             print(f"Upload skipped (--no-upload). Saved locally to {local_out}")
             return
 
@@ -3808,9 +4027,14 @@ def process(vid, skip_upload=False, enable_review=True):
         sent_yt = None
         sent_pq = None
 
-        # 1. Send finished video + thumbnail to Telegram FIRST so user can preview before YouTube upload
+        # 1. Send finished YouTube video + Thumbnail + TikTok 9:16 video to Telegram
         if TELEGRAM_CHAT_ID:
             sent_tg = upload_to_telegram(out, thumb, yt_title, yt_desc, vid)
+            if tiktok_out and os.path.exists(tiktok_out):
+                try:
+                    upload_tiktok_to_telegram(tiktok_out, thumb, yt_title, vid)
+                except Exception as tge:
+                    print(f"TikTok Telegram upload warning: {str(tge)[:160]}")
 
         # 2. Ask explicit /ok permission on Telegram before uploading/scheduling to YouTube
         has_yt_dest = bool(PUBLISHQ_API_KEY or (YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN))
@@ -3916,10 +4140,10 @@ def main():
     channel_videos = get_popular_long_videos_from_channel()
     todo = [v for v in channel_videos if v not in done]
     if not todo:
-        print("විනාඩි 30ට අඩු නව ජනප්‍රිය වීඩියෝ කිසිවක් හමු නොවීය.")
+        print(f"විනාඩි {MAX_VIDEO_DURATION // 60}ට අඩු නව ජනප්‍රිය වීඩියෝ කිසිවක් හමු නොවීය.")
         return
 
-    print(f"විනාඩි 30ට අඩු නව ජනප්‍රිය වීඩියෝ {len(todo)} ක් සැකසීමට ඇත.")
+    print(f"විනාඩි {MAX_VIDEO_DURATION // 60}ට අඩු නව ජනප්‍රිය වීඩියෝ {len(todo)} ක් සැකසීමට ඇත.")
     success_count = 0
     for vid in todo[:MAX_TRIES]:
         if success_count >= PER_RUN:
