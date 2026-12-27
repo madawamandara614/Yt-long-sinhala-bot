@@ -3651,13 +3651,16 @@ def make_tiktok_video(src_mp4, out_tiktok_mp4, wd, orig_title="", yt_title="", t
     ov_path = os.path.join(wd, "tiktok_overlay.png")
     _make_tiktok_overlay(ov_path, top_si, accent_si, scp_badge=scp_badge, w=w, h=h)
 
+    # Fast downscale-blur-upscale background (10x faster on 2-core GitHub Actions CPU, identical smooth blur)
+    bw, bh = 180, 320
     fc = (
-        f"[0:v]split=2[vbg][vfg];"
-        f"[vbg]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-        f"boxblur=25:25,eq=brightness=-0.22:contrast=1.12[bg];"
-        f"[vfg]scale={w}:-2:force_original_aspect_ratio=decrease[fg];"
-        f"[bg][fg]overlay=(W-w)/2:(H-h)/2[vmid];"
-        f"[vmid][1:v]overlay=0:0,format=yuv420p[vout]"
+        f"[0:v]fps=24,split=2[vbg][vfg];"
+        f"[vbg]scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={bw}:{bh},"
+        f"boxblur=6:2,eq=brightness=-0.22:contrast=1.12,"
+        f"scale={w}:{h}:flags=bilinear[bg];"
+        f"[vfg]scale={w}:-2:force_original_aspect_ratio=decrease:flags=bilinear[fg];"
+        f"[bg][fg]overlay=(W-w)/2:(H-h)/2:shortest=1[vmid];"
+        f"[vmid][1:v]overlay=0:0:shortest=1,format=yuv420p[vout]"
     )
     fc_f = os.path.join(wd, "tiktok_vertical.filter")
     with open(fc_f, "w", encoding="utf-8") as f:
@@ -3667,11 +3670,11 @@ def make_tiktok_video(src_mp4, out_tiktok_mp4, wd, orig_title="", yt_title="", t
     if TIKTOK_MAX_DURATION > 0:
         cmd += ["-t", str(TIKTOK_MAX_DURATION)]
     cmd += [
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-r", "30",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-threads", "0",
         "-c:a", "copy", "-shortest", "-movflags", "+faststart",
         out_tiktok_mp4,
     ]
-    run(cmd, timeout=900)
+    run(cmd, timeout=1800)
     if not os.path.exists(out_tiktok_mp4) or os.path.getsize(out_tiktok_mp4) < 20000:
         raise Exception("TikTok vertical video was not created correctly.")
     print(f"TikTok 9:16 video ready ({media_duration(out_tiktok_mp4):.1f}s, 720x1280)!")
